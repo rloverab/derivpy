@@ -23,6 +23,7 @@ from . import _constants as C
 from ._base_client import BaseDerivWSClient
 from .models import Balance, BuyReceipt, Contract, OpenContract, Proposal, SellReceipt, Transaction
 from .rest import RestClient
+from .exceptions import DerivConnectionError
 
 logger = logging.getLogger("derivpy.trading")
 
@@ -49,7 +50,7 @@ class TradingClient(BaseDerivWSClient):
             reconnection_config=reconnection_config,
         )
         self.account_id = str(account_id)
-        self._rest = RestClient(token=token, app_id=app_id)
+        self._rest = RestClient(token=token, app_id=app_id, timeout=10.0)
         self._subscriptions: dict[str, list[tuple[dict[str, Any], StreamHandler]]] = {}
         self._connected = asyncio.Event()
 
@@ -93,7 +94,20 @@ class TradingClient(BaseDerivWSClient):
             return True
 
         except Exception as exc:
-            logger.error("[TradingClient] ❌ Error en reconexión: %s", exc, exc_info=True)
+            if isinstance(exc, DerivConnectionError):
+                # Fallo transitorio esperado (red caída, timeout): WARNING.
+                # exc_info=True se conserva: el archivo de log guarda el traceback
+                # completo; la consola de la aplicación decide cómo mostrarlo.
+                logger.warning(
+                    "[TradingClient] ⚠️ Fallo de red en reconexión (cuenta %s): %s",
+                    self.account_id, exc, exc_info=True,
+                )
+            else:
+                # Error inesperado (bug, auth, parsing): ERROR con traceback.
+                logger.error(
+                    "[TradingClient] ❌ Error inesperado en reconexión: %s",
+                    exc, exc_info=True,
+                )
             self._connected.clear()
             self._connection_event.clear()
             await self._cancel_background_tasks()
