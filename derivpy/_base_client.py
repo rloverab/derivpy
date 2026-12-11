@@ -5,6 +5,8 @@ import asyncio
 import contextlib
 import json
 import logging
+import random
+import time
 from abc import ABC
 from collections.abc import AsyncIterator
 from typing import Any
@@ -59,6 +61,14 @@ class BaseDerivWSClient(ABC):
         self._event_callback_timeout: float = (
             self._reconnection_config.event_callback_timeout
         )
+        
+        # Rotación proactiva y watchdog
+        self._connected_at: float = 0.0          # cuándo se abrió el socket actual
+        self._last_msg_ts: float = 0.0           # último mensaje recibido (incluye pongs)
+        self._rotation_task: asyncio.Task[None] | None = None
+        self._watchdog_task: asyncio.Task[None] | None = None
+        self._planned_rotation: bool = False     # la desconexión fue decidida por nosotros
+        self._graceful_close: bool = False       # el servidor cerró con código 1000/1001
 
     @property
     def is_connection_stable(self) -> bool:
@@ -126,9 +136,9 @@ class BaseDerivWSClient(ABC):
             return event != ReconnectionEvent.FATAL_FAILURE
 
     async def _cancel_background_tasks(self) -> None:
-        """Cancela limpiamente _ping_task y _recv_task evitando auto-cancelación."""
+        """Cancela limpiamente las tareas de fondo evitando auto-cancelación."""
         current = asyncio.current_task()
-        for attr in ("_ping_task", "_recv_task"):
+        for attr in ("_ping_task", "_recv_task", "_rotation_task", "_watchdog_task"):
             task: asyncio.Task[None] | None = getattr(self, attr)
             setattr(self, attr, None)
             if task and task is not current and not task.done():
@@ -162,13 +172,16 @@ class BaseDerivWSClient(ABC):
                 self._url,
                 open_timeout=self.request_timeout,
                 close_timeout=5,
-                ping_interval=None,  # Desactivar ping nativo de websockets
-                ping_timeout=None,   # Delegar keep-alive a _ping_loop
+                ping_interval=None,
+                ping_timeout=None,
             )
         except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as exc:
             raise DerivConnectionError(f"Fallo de conexión a {self._url}: {exc}") from exc
 
-        client_name = self.__class__.__name__
+        client_name = self.__class__.__name__  # ← de aquí sale client_name (variable local)
+        self._connected_at = time.monotonic()
+        self._last_msg_ts = time.monotonic()
+
         self._recv_task = asyncio.create_task(
             self._recv_loop(), name=f"{client_name}-recv"
         )
@@ -177,6 +190,13 @@ class BaseDerivWSClient(ABC):
             self._ping_task = asyncio.create_task(
                 self._ping_loop(), name=f"{client_name}-ping"
             )
+
+        self._rotation_task = asyncio.create_task(
+            self._rotation_loop(), name=f"{client_name}-rotation"
+        )
+        self._watchdog_task = asyncio.create_task(
+            self._watchdog_loop(), name=f"{client_name}-watchdog"
+        )
 
         await self._on_connected()
 
@@ -232,7 +252,49 @@ class BaseDerivWSClient(ABC):
         self._connection_event.clear()
         await self._close_socket()
         self._trigger_disconnect_handler()
+    
+    def _rotation_allowed(self) -> bool:
+        """Las subclases deciden si es seguro rotar ahora (TradingClient: solo si está flat)."""
+        return True
 
+    async def _rotation_loop(self) -> None:
+        """Rota la conexión antes de que el servidor la cierre por TTL (~3600 s)."""
+        cfg = self._reconnection_config
+        if cfg.session_max_age <= 0:
+            return
+        target = cfg.session_max_age + random.uniform(-cfg.rotation_jitter, cfg.rotation_jitter)
+        while not self._closing:
+            await asyncio.sleep(5.0)
+            if self._closing or not self.is_connected or self.is_reconnecting:
+                continue
+            age = time.monotonic() - self._connected_at
+            if age >= target and self._rotation_allowed():
+                self._planned_rotation = True
+                logger.info(
+                    "[%s] ♻️ Rotación programada de sesión (edad %.0fs, objetivo %.0fs).",
+                    self.__class__.__name__, age, target,
+                )
+                await self.force_reconnect("rotación programada de sesión")
+                return
+
+    async def _watchdog_loop(self) -> None:
+        """Detecta conexiones zombie: abiertas pero sin tráfico desde hace demasiado."""
+        cfg = self._reconnection_config
+        if cfg.zombie_timeout <= 0:
+            return
+        check_every = max(5.0, min(30.0, cfg.zombie_timeout / 3))
+        while not self._closing:
+            await asyncio.sleep(check_every)
+            if self._closing or not self.is_connected or self.is_reconnecting:
+                continue
+            silent_for = time.monotonic() - self._last_msg_ts
+            if silent_for > cfg.zombie_timeout:
+                logger.warning(
+                    "[%s] 🧟 Sin tráfico durante %.0fs (zombie_timeout=%.0fs). Forzando reconexión.",
+                    self.__class__.__name__, silent_for, cfg.zombie_timeout,
+                )
+                await self.force_reconnect("conexión zombie detectada por watchdog")
+                return
     async def __aenter__(self):
         await self.connect()
         return self
@@ -292,14 +354,22 @@ class BaseDerivWSClient(ABC):
                     break
                 try:
                     raw = await ws.recv()
+                    self._last_msg_ts = time.monotonic()  # cualquier mensaje cuenta (incluido pong)
                     msg = json.loads(raw)
                 except asyncio.CancelledError:
                     raise
-                except websockets.ConnectionClosed:
+                except websockets.ConnectionClosed as exc:
                     if not self._closing:
+                        rcvd = exc.rcvd  # frame Close que envió el servidor (o None)
+                        code = rcvd.code if rcvd else None
+                        reason = rcvd.reason if rcvd else ""
+                        self._graceful_close = code in (1000, 1001)
                         logger.warning(
-                            "[%s] Conexión cerrada por el servidor.",
+                            "[%s] Conexión cerrada por el servidor (code=%s, reason=%r, edad=%.0fs).",
                             self.__class__.__name__,
+                            code,
+                            reason,
+                            time.monotonic() - self._connected_at,
                         )
                         self._connection_event.clear()
                         self._trigger_disconnect_handler()
@@ -347,12 +417,18 @@ class BaseDerivWSClient(ABC):
 
                 ws = self._ws
                 if ws is None or ws.state != State.OPEN:
-                    logger.warning(
-                        "⚠️ [%s] WebSocket no abierto en ping. Disparando reconexión.",
-                        client_name,
-                    )
-                    self._connection_event.clear()
-                    self._trigger_disconnect_handler()
+                    if self.is_reconnecting:
+                        logger.debug(
+                            "[%s] Ping: socket caído pero la reconexión ya está en curso.",
+                            client_name,
+                        )
+                    else:
+                        logger.warning(
+                            "⚠️ [%s] WebSocket no abierto en ping. Disparando reconexión.",
+                            client_name,
+                        )
+                        self._connection_event.clear()
+                        self._trigger_disconnect_handler()
                     break
 
                 payload = {"ping": 1}
@@ -458,17 +534,28 @@ class BaseDerivWSClient(ABC):
             )
 
             while not self._closing:
-                self._consecutive_failures += 1
-                delay = self._reconnection_config.calculate_backoff_delay(
-                    self._consecutive_failures
-                )
+                planned = self._planned_rotation or self._graceful_close
+                self._planned_rotation = False
+                self._graceful_close = False
 
-                logger.info(
-                    "[%s] Intento de reconexión (fallo #%d) en %.1fs...",
-                    self.__class__.__name__,
-                    self._consecutive_failures,
-                    delay,
-                )
+                if planned:
+                    delay = 0.2
+                    logger.info(
+                        "[%s] ♻️ Reconexión planificada/graceful (sin backoff).",
+                        self.__class__.__name__,
+                    )
+                else:
+                    self._consecutive_failures += 1
+                    delay = self._reconnection_config.calculate_backoff_delay(
+                        self._consecutive_failures
+                    )
+                    logger.info(
+                        "[%s] Intento de reconexión (fallo #%d) en %.1fs...",
+                        self.__class__.__name__,
+                        self._consecutive_failures,
+                        delay,
+                    )
+
                 await asyncio.sleep(delay)
 
                 if self._closing:
@@ -502,7 +589,6 @@ class BaseDerivWSClient(ABC):
                         self.__class__.__name__,
                         self._consecutive_failures,
                     )
-                    # En INFINITE_RETRY el callback ya fue notificado dentro de _should_continue_retrying()
                     if self._reconnection_config.mode != ReconnectionMode.INFINITE_RETRY:
                         await self._invoke_event_callback(
                             ReconnectionEvent.FATAL_FAILURE,

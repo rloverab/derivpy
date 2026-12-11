@@ -85,6 +85,16 @@ class ReconnectionConfig(BaseModel):
     zombie_timeout: float = Field(default=300.0, description="Segundos sin ticks = reinicio limpio")
     health_check_interval: float = Field(default=30.0, description="Frecuencia del watchdog")
     event_callback_timeout: float = Field(default=5.0, description="Segundos máximos para el callback del motor")
+        session_max_age: float = Field(
+        default=3300.0,
+        ge=0,
+        description="Rotar la conexión a esta edad (s) antes del TTL del servidor (~3600 s). 0 = desactivado.",
+    )
+    rotation_jitter: float = Field(
+        default=60.0,
+        ge=0,
+        description="Aleatoriedad (+/- s) para que MarketData y Trading no roten a la vez.",
+    )
     
     def calculate_backoff_delay(self, attempt_number: int) -> float:
         """Calcula el delay para un intento específico con backoff exponencial."""

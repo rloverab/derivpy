@@ -53,6 +53,7 @@ class TradingClient(BaseDerivWSClient):
         self._rest = RestClient(token=token, app_id=app_id, timeout=10.0)
         self._subscriptions: dict[str, list[tuple[dict[str, Any], StreamHandler]]] = {}
         self._connected = asyncio.Event()
+        self._busy = False  # True mientras hay una operación de trading en curso
 
     # ------------------------------------------------------------------ #
     # Ciclo de vida
@@ -118,6 +119,19 @@ class TradingClient(BaseDerivWSClient):
     def is_connection_stable(self) -> bool:
         """True si el socket está abierto, el OTP está activo y no hay reconexión en curso."""
         return super().is_connection_stable and self._connected.is_set()
+
+    def _rotation_allowed(self) -> bool:
+        """No rotar si hay un trade en curso; el loop de rotación reintentará en 5 s."""
+        return not self._busy
+
+    @contextlib.asynccontextmanager
+    async def trading_section(self):
+        """Marca el cliente como ocupado para que la rotación espere a terminar."""
+        self._busy = True
+        try:
+            yield
+        finally:
+            self._busy = False
 
     # ------------------------------------------------------------------ #
     # Envío / recepción
