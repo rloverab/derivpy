@@ -81,10 +81,10 @@ class TradingClient(BaseDerivWSClient):
             self._connection_event.clear()
             self._fail_pending_requests("Reconectando TradingClient...")
 
-            logger.debug("[TradingClient] Solicitando nuevo OTP...")
+            logger.debug("[TradingClient] Solicitando nuevo OTP para cuenta %s...", self.account_id)
             url = await self._rest.get_otp_ws_url(self.account_id)
             self._url = url
-            logger.debug("[TradingClient] OTP obtenido: %s...", url[:50])
+            logger.debug("[TradingClient] ✅ URL de WebSocket con OTP obtenida exitosamente.")
 
             await self._open_socket()
             await self._resubscribe_all()
@@ -198,10 +198,12 @@ class TradingClient(BaseDerivWSClient):
                     )
                     raise
 
-    async def get_balance(self, subscribe: bool = False) -> Balance:
-        """``balance`` — saldo actual (o suscripción a cambios)."""
-        if subscribe:
-            return await self.request({"balance": 1})
+    async def get_balance(self) -> Balance:
+        """``balance`` — Obtiene una instantánea (snapshot) del saldo actual.
+        
+        Nota: Para recibir actualizaciones en tiempo real del saldo, 
+        utiliza el método ``watch_balance()`` en su lugar.
+        """
         resp = await self.request({"balance": 1})
         return Balance.model_validate(resp["balance"])
 

@@ -1,4 +1,4 @@
-"""Modelos de datos (``dataclasses``) para las respuestas más comunes de Deriv.
+"""Modelos de datos para las respuestas más comunes de Deriv.
 
 Estos modelos son *opcionales*: todas las llamadas del cliente devuelven también
 el ``dict`` crudo de la API. Los modelos simplemente ofrecen un acceso cómodo y

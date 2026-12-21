@@ -76,7 +76,7 @@ def build_authorize_url(
         "state": state or _b64url(secrets.token_bytes(16)),
     }
     if scopes:
-        params["scopes"] = " ".join(scopes)
+        params["scope"] = " ".join(scopes)
     url = C.OAUTH_AUTHORIZE_URL + "?" + urllib.parse.urlencode(params)
     return url, verifier
 
