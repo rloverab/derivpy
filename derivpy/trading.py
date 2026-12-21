@@ -426,3 +426,6 @@ class TradingClient(BaseDerivWSClient):
                 with contextlib.suppress(Exception):
                     await self.forget(sub_id)
             self.remove_handler("proposal_open_contract", _on_msg)
+
+    async def reset_demo_balance(self) -> None:
+        await self._rest.reset_demo_balance(self.account_id)

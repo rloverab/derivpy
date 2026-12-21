@@ -154,3 +154,13 @@ class RestClient:
     async def health(self) -> dict[str, Any]:
         """``GET /v1/health`` — comprobación simple de disponibilidad."""
         return await self.arequest("GET", "/v1/health")
+
+    async def reset_demo_balance(self, account_id: str) -> None:
+        """``POST /trading/v1/options/accounts/{account_id}/reset-demo-balance``.
+
+        Resetea el saldo de una cuenta DEMO de Options al importe por defecto
+        (10.000 USD). Scope requerido: ``trade``. 200 sin cuerpo; 400 si no es demo.
+        """
+        await self.arequest(
+            "POST", f"/trading/v1/options/accounts/{account_id}/reset-demo-balance"
+        )
