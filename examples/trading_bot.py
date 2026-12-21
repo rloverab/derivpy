@@ -42,16 +42,15 @@ async def main() -> None:
     rest = RestClient(token=token, app_id=app_id)
     accounts = await rest.list_accounts()
     for a in accounts:
-        print(f"Cuenta {a['account_id']:>10} | {a['account_type']:<4} | "
-              f"{a['balance']} {a['currency']}")
+        print(f"Cuenta {a.account_id:>10} | {a.account_type:<4} | "
+              f"{a.balance} {a.currency}")
 
     demo = next((a for a in accounts if a.account_type == "demo"), None)
     if demo is None:
         raise SystemExit("No hay cuenta demo; crea una en la web de Deriv.")
 
     # 2) WebSocket autenticado mediante URL OTP para esa cuenta.
-    async with TradingClient(demo["account_id"], token=token, app_id=app_id) as api:
-        print("Hora del servidor:", await api.get_server_time())
+    async with TradingClient(demo.account_id, token=token, app_id=app_id) as api:
         balance = await api.get_balance()
         print(f"Saldo: {balance.balance} {balance.currency}")
 
@@ -63,7 +62,7 @@ async def main() -> None:
             basis="stake",
             duration=5,
             duration_unit="t",          # 5 ticks
-            currency=demo["currency"],
+            currency=demo.currency,
         )
         print(f"Comprado contrato {receipt.contract_id} por {receipt.buy_price} "
               f"(payout potencial {receipt.payout})")

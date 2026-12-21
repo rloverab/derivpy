@@ -80,7 +80,7 @@ class Candle(BaseModel):
     close: float = Field(description="It is the close price value for the given time")
     granularity: int = Field(default=0, exclude=True)
     open_time: int = Field(default=0, exclude=False)
-    pipe_size: int = Field(default=1, exclude=True)
+    pip_size: int = Field(default=1, exclude=True)
     symbol: str = Field(default="", exclude=True)
 
 
@@ -217,7 +217,7 @@ class Contract(BaseModel):
 class Transaction(BaseModel):
     """Instrumento devuelto por ``statement``."""
 
-    action_type: Literal["buy", "sell", "deposit", "withdrawal", "adjustment"] = Field(description="It is the type of action.")
+    action_type: Literal["buy", "sell", "deposit", "withdrawal", "adjustment", "transfer", "hold"] = Field(description="It is the type of action.")
     amount: float = Field(default=0.0, description="It is the amount of transaction.")
     app_id: str | None = Field(default=None, description="ID of the application where this contract was purchased.")
     balance_after: float = Field(default=0.0, description="It is the remaining balance.")

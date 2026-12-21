@@ -244,7 +244,7 @@ class TradingClient(BaseDerivWSClient):
         sort: Literal["ASC", "DESC"] | None = None,
         passthrough: dict | None = None,
         req_id: int | None = None,
-    ) -> list[Contract]:
+    ) -> list[Transaction]:
         """``profit_table`` — Retrieve a summary of account profit/loss."""
         payload: dict[str, Any] = {"profit_table": 1}
 
