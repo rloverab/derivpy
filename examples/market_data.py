@@ -20,10 +20,10 @@ async def main(symbol: str = "R_100") -> None:
         # 1) Símbolos del mercado sintético (breve)
         symbols = await market.active_symbols()
         synth = [s for s in symbols if s.market == "synthetic_index"][:5]
-        print("Índices sintéticos:", ", ".join(f"{s.symbol} ({s.display_name})" for s in synth))
+        print("Índices sintéticos:", ", ".join(f"{s.underlying_symbol} ({s.underlying_symbol_name})" for s in synth))
 
         # 2) Últimas 10 velas de 1 minuto
-        candles = await market.candles(symbol, granularity=60, count=10)
+        candles = await market.get_candles(symbol, granularity=60, count=10)
         last = candles[-1]
         print(
             f"Última vela {symbol}: open={last.open} high={last.high} "
@@ -31,7 +31,7 @@ async def main(symbol: str = "R_100") -> None:
         )
 
         # 3) Historial de ticks
-        ticks, pip_size = await market.ticks_history(symbol, count=5)
+        ticks, pip_size = await market.get_ticks(symbol, count=5)
         print(f"Últimos {len(ticks)} ticks (pip_size={pip_size}):", [t.quote for t in ticks])
 
         # 4) Stream en vivo: lee 5 ticks y termina

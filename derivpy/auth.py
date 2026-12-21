@@ -68,7 +68,7 @@ def build_authorize_url(
     """
     verifier, challenge = generate_pkce_pair()
     params = {
-        "app_id": client_id,
+        "client_id": client_id,
         "response_type": "code",
         "redirect_uri": redirect_uri,
         "code_challenge": challenge,
@@ -76,7 +76,7 @@ def build_authorize_url(
         "state": state or _b64url(secrets.token_bytes(16)),
     }
     if scopes:
-        params["scopes"] = ",".join(scopes)
+        params["scopes"] = " ".join(scopes)
     url = C.OAUTH_AUTHORIZE_URL + "?" + urllib.parse.urlencode(params)
     return url, verifier
 

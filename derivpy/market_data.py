@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 from typing import AsyncIterator, Literal
+from typing_extensions import deprecated
 
 from derivpy.models import Candle, Symbol, Tick
 from derivpy.reconnection import ReconnectionConfig
@@ -54,6 +55,42 @@ class MarketDataClient(BaseDerivWSClient):
             ping_interval=ping_interval,
             reconnection_config=reconnection_config
         )
+
+    async def _fetch_history(
+        self,
+        symbol: str,
+        style: Literal["ticks", "candles"],
+        *,
+        adjust_start_time: Literal[1] | None = None,
+        count: int | None = None,
+        end: str | int = "latest",
+        start: int | None = None,
+        granularity: int | None = None,
+        passthrough: dict | None = None,
+        req_id: int | None = None,
+    ) -> dict:
+        """Construye y envía la petición al endpoint 'ticks_history'."""
+        payload = {
+            "ticks_history": symbol,
+            "style": style, # Aquí se inyecta dinámicamente "ticks" o "candles"
+        }
+
+        if adjust_start_time is not None:
+            payload["adjust_start_time"] = adjust_start_time
+        if count is not None:
+            payload["count"] = min(max(1, count), 1000)
+        if end is not None:
+            payload["end"] = end
+        if start is not None:
+            payload["start"] = min(max(0, start), 9999999999)
+        if granularity is not None:
+            payload["granularity"] = granularity
+        if passthrough is not None:
+            payload["passthrough"] = passthrough
+        if req_id is not None:
+            payload["req_id"] = req_id
+
+        return await self.request(payload)
         
 
     # ------------------------------------------------------------------ #
@@ -82,6 +119,43 @@ class MarketDataClient(BaseDerivWSClient):
         key = "active_symbols" if "active_symbols" in resp else "underlying"
         return [Symbol.model_validate(d) for d in resp.get(key, [])]
 
+    async def get_ticks(
+        self,
+        symbol: str,
+        *,
+        count: int = 10,
+        end: str | int = "latest",
+        start: int | None = None,
+        passthrough: dict | None = None,
+        req_id: int | None = None,
+    ) -> tuple[list[Tick], int]:
+        """Obtiene el historial de ticks de un símbolo.
+        
+        Returns:
+            Tupla con (lista de objetos Tick, tamaño del pip).
+        """
+        resp = await self._fetch_history(
+            symbol=symbol,
+            style="ticks", # Forzamos el estilo correcto
+            count=count,
+            end=end,
+            start=start,
+            passthrough=passthrough,
+            req_id=req_id,
+        )
+        
+        history = resp.get("history") or {}
+        prices = history.get("prices") or []
+        times = history.get("times") or []
+        pip_size = int(resp.get("pip_size", 2))
+        
+        ticks = [
+            Tick(symbol=symbol, epoch=int(t), quote=float(p), pip_size=pip_size)
+            for t, p in zip(times, prices)
+        ]
+        return ticks, pip_size
+
+    @deprecated("Usa 'get_ticks()' en su lugar. Se eliminará en la v1.0.")
     async def ticks_history(
         self,
         symbol: str,
@@ -132,6 +206,42 @@ class MarketDataClient(BaseDerivWSClient):
         ]
         return ticks, pip_size
 
+    async def get_candles(
+        self,
+        symbol: str,
+        *,
+        granularity: Literal[60, 120, 180, 300, 600, 900, 1800, 3600, 7200, 14400, 28800, 86400],
+        count: int = 10,
+        end: str | int = "latest",
+        start: int | None = None,
+        passthrough: dict | None = None,
+        req_id: int | None = None,
+    ) -> list[Candle]:
+        """Obtiene el historial de velas OHLC de un símbolo.
+        
+        Args:
+            granularity: Tamaño de la vela en segundos (requerido).
+        """
+        if granularity not in C.CANDLE_GRANULARITIES:
+            raise ValueError(
+                f"granularity={granularity} no válido; usa uno de {C.CANDLE_GRANULARITIES}"
+            )
+
+        resp = await self._fetch_history(
+            symbol=symbol,
+            style="candles", # Forzamos el estilo correcto (aquí estaba el bug)
+            granularity=granularity,
+            count=count,
+            end=end,
+            start=start,
+            passthrough=passthrough,
+            req_id=req_id,
+        )
+        
+        # La API devuelve la clave "candles" cuando style="candles"
+        return [Candle.model_validate(c) for c in resp.get("candles", [])]
+
+    @deprecated("Usa 'get_candles()' en su lugar. Se eliminará en la v1.0.")    
     async def candles(
         self,
         symbol: str,

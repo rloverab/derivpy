@@ -45,7 +45,7 @@ async def main() -> None:
         print(f"Cuenta {a['account_id']:>10} | {a['account_type']:<4} | "
               f"{a['balance']} {a['currency']}")
 
-    demo = next((a for a in accounts if a["account_type"] == "demo"), None)
+    demo = next((a for a in accounts if a.account_type == "demo"), None)
     if demo is None:
         raise SystemExit("No hay cuenta demo; crea una en la web de Deriv.")
 

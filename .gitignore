@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
-.env
+.env*
+!.env.example
 
 # Entorno virtual / caches de desarrollo
 .venv/
