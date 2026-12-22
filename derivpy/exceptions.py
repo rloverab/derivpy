@@ -1,29 +1,29 @@
-"""Excepciones de la librería ``derivpy``.
+"""Exceptions for the ``derivpy`` library.
 
-Jerarquía::
+Hierarchy::
 
-    DerivError                 # base de todo
-    ├── DerivAuthError         # problemas de token/OTP (401/403, InvalidToken…)
-    ├── DerivRateLimitError    # demasiadas peticiones (429 / RateLimit)
-    ├── DerivAPIError          # cualquier otro error devuelto por la API
-    └── DerivConnectionError   # fallo de red / WebSocket caído
+    DerivError                  # base for everything
+    ├── DerivAPIError           # any structured error returned by the API
+    │   ├── DerivAuthError      # token/OTP problems (401/403, InvalidToken…)
+    │   └── DerivRateLimitError # too many requests (429 / RateLimit)
+    ├── DerivConnectionError    # network failure / WebSocket down
+    └── DerivTimeoutError       # reserved (request timeouts currently raise
+                                # DerivConnectionError)
 """
 
 from __future__ import annotations
 
-
 class DerivError(Exception):
-    """Error base de la librería."""
-
+    """Base error for the library."""
 
 class DerivAPIError(DerivError):
-    """La API devolvió un error (objeto ``error`` en WebSocket o ``errors`` en REST).
+    """The API returned an error (``error`` object on WebSocket, ``errors`` on REST).
 
     Attributes:
-        code: código de error devuelto por Deriv, p. ej. ``InputValidationFailed``,
+        code: error code returned by Deriv, e.g. ``InputValidationFailed``,
             ``InsufficientBalance``, ``ContractNotFound``…
-        message: descripción legible del error.
-        status: estado HTTP (solo en REST) o ``None`` en WebSocket.
+        message: human-readable error description.
+        status: HTTP status (REST only) or ``None`` on WebSocket.
     """
 
     def __init__(self, code: str | None, message: str, status: int | None = None) -> None:
@@ -32,18 +32,14 @@ class DerivAPIError(DerivError):
         self.message = message
         self.status = status
 
-
 class DerivAuthError(DerivAPIError):
-    """Token inválido/expirado, OTP caducado o escopo insuficiente."""
-
+    """Invalid/expired token, expired OTP, or insufficient scope."""
 
 class DerivRateLimitError(DerivAPIError):
-    """Se superó alguna tasa de límite de la API (código ``RateLimit`` / HTTP 429)."""
-
+    """An API rate limit was exceeded (``RateLimit`` code / HTTP 429)."""
 
 class DerivConnectionError(DerivError):
-    """No se pudo establecer o mantener la conexión con el servidor."""
-
+    """The connection to the server could not be established or maintained."""
 
 class DerivTimeoutError(DerivError):
-    """La API no respondió dentro del tiempo máximo esperado."""
+    """The API did not respond within the maximum expected time."""

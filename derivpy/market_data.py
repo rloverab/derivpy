@@ -1,16 +1,16 @@
-"""Cliente de datos de mercado PUBLICOS (WebSocket sin autenticación).
+"""PUBLIC market-data client (WebSocket, no authentication).
 
-Conecta a ``wss://api.derivws.com/trading/v1/options/ws/public`` y ofrece:
+Connects to ``wss://api.derivws.com/trading/v1/options/ws/public`` and offers:
 
-* símbolos activos, historial de ticks/velas,
-* streams en vivo como iteradores async (``async for tick in api.stream_ticks(...)``).
+* active symbols, tick/candle history,
+* live streams as async iterators (``async for tick in api.stream_ticks(...)``).
 
-No requiere token alguno.
+No token required.
 
-Ejemplo::
+Example::
 
     async with MarketDataClient() as api:
-        candles = await api.candles("R_100", count=50)
+        candles = await api.get_candles("R_100", granularity=60, count=50)
         async for tick in api.stream_ticks("R_100"):
             print(tick.quote)
 """
@@ -32,13 +32,13 @@ logger = logging.getLogger("derivpy.marketdata")
 
 
 class MarketDataClient(BaseDerivWSClient):
-    """Conexión al gateway público de datos de mercado.
+    """Connection to the public market-data gateway.
 
     Args:
-        url: gateway alternativo si el público cambiara en el futuro.
-        request_timeout: segundos máximos de espera por una respuesta puntual.
-        ping_interval: segundos entre pings de keep-alive.
-        reconnection_config: Configuración de estrategia de reconexión.
+        url: alternative gateway if the public one changes in the future.
+        request_timeout: maximum seconds to wait for a one-shot response.
+        ping_interval: seconds between keep-alive pings.
+        reconnection_config: reconnection strategy configuration.
     """
 
     def __init__(
@@ -69,7 +69,7 @@ class MarketDataClient(BaseDerivWSClient):
         passthrough: dict | None = None,
         req_id: int | None = None,
     ) -> dict:
-        """Construye y envía la petición al endpoint 'ticks_history'."""
+        """Build and send the request to the 'ticks_history' endpoint."""
         payload = {
             "ticks_history": symbol,
             "style": style, # Aquí se inyecta dinámicamente "ticks" o "candles"
@@ -94,7 +94,7 @@ class MarketDataClient(BaseDerivWSClient):
         
 
     # ------------------------------------------------------------------ #
-    # API de alto nivel
+    # High-level API
     # ------------------------------------------------------------------ #
     async def active_symbols(
         self, 
@@ -103,7 +103,7 @@ class MarketDataClient(BaseDerivWSClient):
         passthrough: dict | None = None,
         req_id: int | None = None
     ) -> list[Symbol]:
-        """``active_symbols`` — instrumentos disponibles para operar."""
+        """``active_symbols`` — instruments available for trading."""
         payload = {"active_symbols": active_symbols}
 
         if contract_type is not None:
@@ -129,10 +129,10 @@ class MarketDataClient(BaseDerivWSClient):
         passthrough: dict | None = None,
         req_id: int | None = None,
     ) -> tuple[list[Tick], int]:
-        """Obtiene el historial de ticks de un símbolo.
-        
+        """Fetch the tick history for a symbol.
+
         Returns:
-            Tupla con (lista de objetos Tick, tamaño del pip).
+            Tuple of (list of Tick objects, pip size).
         """
         resp = await self._fetch_history(
             symbol=symbol,
@@ -155,7 +155,7 @@ class MarketDataClient(BaseDerivWSClient):
         ]
         return ticks, pip_size
 
-    @deprecated("Usa 'get_ticks()' en su lugar. Se eliminará en la v1.0.")
+    @deprecated("Use 'get_ticks()' instead. It will be removed in v1.0.")
     async def ticks_history(
         self,
         symbol: str,

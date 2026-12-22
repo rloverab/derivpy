@@ -247,7 +247,19 @@ class TradingClient(BaseDerivWSClient):
         passthrough: dict | None = None,
         req_id: int | None = None,
     ) -> list[Transaction]:
-        """``profit_table`` — Retrieve a summary of account profit/loss."""
+        """Retrieves a summary of the account's profit and loss.
+        
+        Args:
+            contract_type: Filter by contract type (e.g., ["CALL", "PUT"]).
+            date_from: Start date (epoch or ISO string).
+            date_to: End date (epoch or ISO string).
+            description: Include full contract description (1) or not (0).
+            limit: Maximum number of records to return.
+            offset: Number of records to skip.
+            sort: Sort order ("ASC" or "DESC").
+            passthrough: Dictionary to pass through to the response.
+            req_id: Custom request ID.
+        """
         payload: dict[str, Any] = {"profit_table": 1}
 
         if contract_type is not None:
@@ -430,4 +442,9 @@ class TradingClient(BaseDerivWSClient):
             self.remove_handler("proposal_open_contract", _on_msg)
 
     async def reset_demo_balance(self) -> None:
+        """Resets the current demo account balance to the default 10,000 USD.
+        
+        Note: Requires the 'trade' scope. The API will return a 400 error 
+        if the account is not a demo account.
+        """
         await self._rest.reset_demo_balance(self.account_id)

@@ -1,51 +1,50 @@
-"""Punto de único para las constantes de la API de Deriv.
+"""Single source of truth for Deriv API constants.
 
-Todos los valores provienen de la documentación oficial:
+All values come from the official documentation:
 https://developers.deriv.com/llms.txt
 """
 
 from __future__ import annotations
 
 # ---------------------------------------------------------------------------
-# URLs base
+# Base URLs
 # ---------------------------------------------------------------------------
 
-#: Base para todas las llamadas REST.
+#: Base URL for all REST calls.
 REST_BASE_URL = "https://api.derivws.com"
 
-#: Gateway WebSocket de datos de mercado PUBLICOS (sin autenticación).
+#: PUBLIC market-data WebSocket gateway (no authentication).
 PUBLIC_WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 
-#: Endpoint OAuth2 de autorización (login del usuario).
+#: OAuth2 authorization endpoint (user login).
 OAUTH_AUTHORIZE_URL = "https://auth.deriv.com/oauth2/auth"
 
-#: Endpoint OAuth2 de intercambio de código por token.
+#: OAuth2 token endpoint (code-for-token exchange).
 OAUTH_TOKEN_URL = "https://auth.deriv.com/oauth2/token"
 
 # ---------------------------------------------------------------------------
-# Tiempo de vida y reintentos
+# Timeouts and retries
 # ---------------------------------------------------------------------------
 
-#: Cada cuánto se envía ``ping`` para mantener viva la conexión (la doc
-#: recomienda ~30 s).
+#: How often ``ping`` is sent to keep the connection alive (docs recommend ~30 s).
 DEFAULT_PING_INTERVAL = 30.0
 
-#: Timeout por defecto al esperar la respuesta a una petición.
+#: Default timeout when waiting for a response to a request.
 DEFAULT_REQUEST_TIMEOUT = 30.0
 
-#: Reintentos máximos de reconexión antes de rendirse.
+#: Maximum reconnection attempts before giving up.
 DEFAULT_MAX_RECONNECT_ATTEMPTS = 5
 
-#: Parámetro de duración ``duration_unit`` aceptados por la API.
+#: ``duration_unit`` values accepted by the API.
 DURATION_UNITS = ("t", "s", "m", "h", "d")
 
-#: Grano (en segundos) válido para ``granularity`` en velas de ticks_history.
+#: Valid ``granularity`` values (seconds) for candles in ticks_history.
 CANDLE_GRANULARITIES = (60, 120, 180, 300, 600, 900, 1800, 3600, 7200, 14400, 28800, 86400)
 
-#: Escopes OAuth2 documentados.
+#: Documented OAuth2 scopes.
 OAUTH_SCOPES = ("payment", "trade", "account_manage", "application_read")
 
-# Mapeo de tipos de petición a tipos de respuesta en la API de Deriv
+# Maps request types to their streaming response types in the Deriv API.
 REQUEST_TO_RESPONSE_TYPE = {
     "ticks": "tick",
     "ticks_history": "ohlc",

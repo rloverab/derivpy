@@ -37,6 +37,7 @@ class BaseDerivWSClient(ABC):
         ping_interval: float = 30.0,
         reconnection_config: ReconnectionConfig | None = None,
     ) -> None:
+        """Initializes the base configuration for the Deriv WebSocket client."""
         self._url = url
         self.request_timeout = request_timeout
         self.ping_interval = ping_interval
@@ -296,19 +297,23 @@ class BaseDerivWSClient(ABC):
                 await self.force_reconnect("conexión zombie detectada por watchdog")
                 return
     async def __aenter__(self):
+        """Enables the client to be used as an async context manager (async with)."""
         await self.connect()
         return self
 
     async def __aexit__(self, *exc_info):
+        """Ensures clean disconnection when exiting the async context."""
         await self.disconnect()
 
     def _next_req_id(self) -> int:
+        """Generates a unique, sequential ID for each WebSocket request."""
         self._req_counter += 1
         if self._req_id_floor is not None and self._req_counter == self._req_id_floor:
             self._req_counter += 1
         return self._req_counter
 
     async def send(self, payload: dict[str, Any]) -> None:
+        """Sends a raw JSON payload over the WebSocket connection."""
         if not self.is_connected or self._ws is None:
             raise DerivConnectionError("No conectado.")
         try:
@@ -319,6 +324,7 @@ class BaseDerivWSClient(ABC):
             raise DerivConnectionError(f"Error enviando mensaje: {exc}") from exc
 
     async def request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Sends a request and awaits the synchronous response with a timeout."""
         req_id = self._next_req_id()
         fut = asyncio.get_running_loop().create_future()
         self._pending[req_id] = fut
@@ -347,6 +353,7 @@ class BaseDerivWSClient(ABC):
             )
 
     async def _recv_loop(self) -> None:
+        """Main loop that listens for server messages and routes them."""
         try:
             while not self._closing:
                 ws = self._ws
@@ -516,6 +523,7 @@ class BaseDerivWSClient(ABC):
         return False
 
     async def _handle_disconnect(self) -> None:
+        """Manages retry logic and exponential backoff after a connection drop."""
         if self._closing:
             for _, (_, q) in list(self._streams.items()):
                 q.put_nowait(None)
@@ -637,7 +645,9 @@ class BaseDerivWSClient(ABC):
             self._active_subscriptions.pop(token, None)
 
     async def _on_connected(self) -> None:
+        """Hook for subclasses to execute custom logic upon connection."""
         pass
 
     async def _on_disconnected(self) -> None:
+        """Hook for subclasses to execute cleanup logic upon disconnection."""
         pass
