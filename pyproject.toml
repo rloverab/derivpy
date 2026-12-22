@@ -12,7 +12,6 @@ license = { text = "MIT" }
 authors = [{ name = "Roger Lovera" }]
 keywords = ["deriv", "trading", "bot", "websocket", "asyncio"]
 dependencies = [
-    # Única dependencia externa: cliente WebSocket.
     "websockets>=12.0",
     "pydantic>=2.14.1"
 ]

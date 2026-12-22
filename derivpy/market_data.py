@@ -265,7 +265,7 @@ class MarketDataClient(BaseDerivWSClient):
             )
         payload = {
             "ticks_history": symbol,
-            "style": "ticks"
+            "style": "candles"
         }
         
         if adjust_start_time is not None:
