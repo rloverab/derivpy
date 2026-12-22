@@ -54,4 +54,4 @@ class TestClientCoordination:
 
         # 4. Ahora sí, ambas condiciones se cumplen
         assert client.is_connected is True
-        assert client._connection_stable is True # o client.is_connection_stable is True
+        assert client.is_connection_stable is True # o client.is_connection_stable is True
