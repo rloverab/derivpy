@@ -155,7 +155,7 @@ class MarketDataClient(BaseDerivWSClient):
         ]
         return ticks, pip_size
 
-    @deprecated("Use 'get_ticks()' instead. It will be removed in v1.0.")
+    @deprecated("Use 'get_ticks()' instead. Will be removed in v1.0.")
     async def ticks_history(
         self,
         symbol: str,
@@ -167,10 +167,12 @@ class MarketDataClient(BaseDerivWSClient):
         passthrough: dict | None = None,
         req_id: int | None = None
     ) -> tuple[list[Tick], int]:
-        """``ticks_history`` (style=ticks) — últimos ticks de un símbolo.
+        """``ticks_history`` (style=ticks) — price ticks.
+        
+        .. deprecated:: Use ``get_ticks()`` instead. Will be removed in v1.0.
 
-        Returns:
-            ``(lista_de_ticks, pip_size)``.
+        Args:
+            granularity: candle size in seconds (see ``CANDLE_GRANULARITIES``).
         """
         payload = {
             "ticks_history": symbol,
@@ -217,10 +219,13 @@ class MarketDataClient(BaseDerivWSClient):
         passthrough: dict | None = None,
         req_id: int | None = None,
     ) -> list[Candle]:
-        """Obtiene el historial de velas OHLC de un símbolo.
-        
+        """Fetch OHLC candle history for a symbol.
+
         Args:
-            granularity: Tamaño de la vela en segundos (requerido).
+            granularity: candle size in seconds (required; see ``CANDLE_GRANULARITIES``).
+            count: number of candles to return (1–1000).
+            end: ``"latest"`` or an epoch cutoff.
+            start: optional epoch lower bound.
         """
         if granularity not in C.CANDLE_GRANULARITIES:
             raise ValueError(
@@ -238,10 +243,9 @@ class MarketDataClient(BaseDerivWSClient):
             req_id=req_id,
         )
         
-        # La API devuelve la clave "candles" cuando style="candles"
         return [Candle.model_validate(c) for c in resp.get("candles", [])]
 
-    @deprecated("Usa 'get_candles()' en su lugar. Se eliminará en la v1.0.")    
+    @deprecated("Use 'get_candles()' instead. Will be removed in v1.0.")
     async def candles(
         self,
         symbol: str,
@@ -254,10 +258,12 @@ class MarketDataClient(BaseDerivWSClient):
         passthrough: dict | None = None,
         req_id: int | None = None
     ) -> list[Candle]:
-        """``ticks_history`` (style=candles) — velas OHLC.
+        """``ticks_history`` (style=candles) — OHLC candles.
+
+        .. deprecated:: Use ``get_candles()`` instead. Will be removed in v1.0.
 
         Args:
-            granularity: tamaño de vela en segundos (ver ``CANDLE_GRANULARITIES``).
+            granularity: candle size in seconds (see ``CANDLE_GRANULARITIES``).
         """
         if granularity not in C.CANDLE_GRANULARITIES:
             raise ValueError(
@@ -296,7 +302,7 @@ class MarketDataClient(BaseDerivWSClient):
         ]
 
     async def stream_ticks(self, symbol: str) -> AsyncIterator[Tick]:
-        """Stream en vivo de ticks de un símbolo (``ticks`` + ``subscribe``)."""
+        """Live tick stream for a symbol (``ticks`` + ``subscribe``)."""
         async for msg in self._stream({"ticks": symbol}):
             if msg.get("tick"):
                 yield Tick.model_validate(msg["tick"])
@@ -306,7 +312,7 @@ class MarketDataClient(BaseDerivWSClient):
             symbol: str, 
             *, 
             granularity: Literal[60, 120, 180, 300, 600, 900, 1800, 3600, 7200, 14400, 28800, 86400] = 60) -> AsyncIterator[Candle]:
-        """Stream en vivo de velas OHLC (``ohlc`` + ``subscribe``)."""
+        """Live OHLC candle stream (``ohlc`` + ``subscribe``)."""
         async for msg in self._stream(
             {"ticks_history": symbol, "end": "latest", "style": "candles", "granularity": granularity}
         ):
@@ -315,6 +321,6 @@ class MarketDataClient(BaseDerivWSClient):
                 yield Candle.model_validate(ohlc)
 
     async def get_server_time(self) -> int:
-        """``time`` — hora del servidor (epoch)."""
+        """``time`` — server time (epoch seconds)."""
         resp = await self.request({"time": 1})
         return int(resp["time"])

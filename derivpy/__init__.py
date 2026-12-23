@@ -67,11 +67,13 @@ from .models import (
     Balance,
     BuyReceipt,
     Candle,
+    Contract,
     OpenContract,
     Proposal,
     SellReceipt,
     Symbol,
     Tick,
+    Transaction,
 )
 from .rest import RestClient
 from .trading import TradingClient
@@ -99,9 +101,11 @@ __all__ = [
     "Balance",
     "BuyReceipt",
     "Candle",
+    "Contract",
     "OpenContract",
     "Proposal",
     "SellReceipt",
     "Symbol",
     "Tick",
+    "Transaction",
 ]

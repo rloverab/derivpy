@@ -1,4 +1,10 @@
-# _base_client.py
+"""Internal WebSocket plumbing shared by all Deriv clients.
+
+Handles request/response correlation (req_id), stream routing, application
+pings, zombie detection (watchdog), proactive session rotation and the
+reconnection state machine. Not part of the public API.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -27,7 +33,7 @@ logger = logging.getLogger("derivpy.base")
 
 
 class BaseDerivWSClient(ABC):
-    """Clase base para gestionar la fontanería de WebSocket de Deriv."""
+    """Base class managing the Deriv WebSocket plumbing (internal)."""
 
     def __init__(
         self,
@@ -53,7 +59,7 @@ class BaseDerivWSClient(ABC):
         self._active_subscriptions: dict[int, dict[str, Any]] = {}
         self._closing = False
 
-        # Sistema de reconexión robusto
+        # Robust reconnection system
         self._reconnection_config = reconnection_config or ReconnectionConfig()
         self._reconnect_lock = asyncio.Lock()
         self._connection_event = asyncio.Event()
@@ -63,7 +69,7 @@ class BaseDerivWSClient(ABC):
             self._reconnection_config.event_callback_timeout
         )
         
-        # Rotación proactiva y watchdog
+        # Proactive rotation and watchdog
         self._connected_at: float = 0.0          # cuándo se abrió el socket actual
         self._last_msg_ts: float = 0.0           # último mensaje recibido (incluye pongs)
         self._rotation_task: asyncio.Task[None] | None = None
@@ -73,16 +79,17 @@ class BaseDerivWSClient(ABC):
 
     @property
     def is_connection_stable(self) -> bool:
+        """True if the connection event is set and the socket is open."""
         return self._connection_event.is_set() and self.is_connected
 
     @property
     def is_connected(self) -> bool:
-        """True si la conexión WebSocket está activa y no ha sido cerrada."""
+        """True if the WebSocket connection is active and has not been closed."""
         return self._ws is not None and self._ws.state == State.OPEN
 
     @property
     def is_reconnecting(self) -> bool:
-        """True si hay un ciclo de reconexión en progreso."""
+        """True if a reconnection cycle is in progress."""
         return self._reconnect_lock.locked() or (
             self._reconnect_task is not None and not self._reconnect_task.done()
         )
@@ -92,7 +99,7 @@ class BaseDerivWSClient(ABC):
         callback: EventCallback,
         timeout: float | None = None,
     ) -> None:
-        """Registra un callback robusto con timeout y manejo de errores."""
+        """Register a robust event callback with timeout and error handling."""
         self._event_callback = callback
         if timeout is not None:
             self._event_callback_timeout = timeout
@@ -102,7 +109,7 @@ class BaseDerivWSClient(ABC):
         event: ReconnectionEvent,
         failure_count: int,
     ) -> bool:
-        """Invoca el callback de forma segura con timeout y manejo de errores."""
+        """Invoke the callback safely with timeout and error handling."""
         if not self._event_callback:
             return event != ReconnectionEvent.FATAL_FAILURE
 
@@ -137,7 +144,7 @@ class BaseDerivWSClient(ABC):
             return event != ReconnectionEvent.FATAL_FAILURE
 
     async def _cancel_background_tasks(self) -> None:
-        """Cancela limpiamente las tareas de fondo evitando auto-cancelación."""
+        """Cancel background tasks cleanly, avoiding self-cancellation."""
         current = asyncio.current_task()
         for attr in ("_ping_task", "_recv_task", "_rotation_task", "_watchdog_task"):
             task: asyncio.Task[None] | None = getattr(self, attr)
@@ -148,7 +155,7 @@ class BaseDerivWSClient(ABC):
                     await task
 
     async def _close_socket(self) -> None:
-        """Cierra el WebSocket actual de forma segura."""
+        """Close the current WebSocket safely."""
         ws = self._ws
         self._ws = None
         if ws is not None:
@@ -156,14 +163,14 @@ class BaseDerivWSClient(ABC):
                 await ws.close()
 
     def _fail_pending_requests(self, reason: str) -> None:
-        """Falla todas las peticiones pendientes en vuelo."""
+        """Fail all in-flight pending requests with a connection error."""
         for fut in self._pending.values():
             if not fut.done():
                 fut.set_exception(DerivConnectionError(reason))
         self._pending.clear()
 
     async def _open_socket(self) -> None:
-        """Abre el socket WebSocket e inicia los loops internos sin marcar conexión estable aún."""
+        """Open the WebSocket and start internal loops without marking the connection stable yet."""
         self._connection_event.clear()
         await self._cancel_background_tasks()
         await self._close_socket()
@@ -202,13 +209,13 @@ class BaseDerivWSClient(ABC):
         await self._on_connected()
 
     async def connect(self) -> None:
-        """Conecta al WebSocket y marca la conexión como estable."""
+        """Connect to the WebSocket and mark the connection as stable."""
         self._closing = False
         await self._open_socket()
         self._connection_event.set()
 
     async def disconnect(self) -> None:
-        """Cierra la conexión de forma ordenada y detiene cualquier reconexión en curso."""
+        """Close the connection gracefully and stop any reconnection in progress."""
         self._connection_event.clear()
         self._closing = True
 
@@ -233,7 +240,7 @@ class BaseDerivWSClient(ABC):
         await self._on_disconnected()
 
     async def wait_until_stable(self, timeout: float | None = None) -> bool:
-        """Espera a que la conexión vuelva a estar estable."""
+        """Wait until the connection becomes stable again. Returns False on timeout."""
         if self.is_connection_stable:
             return True
         try:
@@ -246,7 +253,7 @@ class BaseDerivWSClient(ABC):
             return False
 
     async def force_reconnect(self, reason: str = "Forzada por monitor de salud") -> None:
-        """Fuerza la caída controlada del socket actual y dispara el gestor de reconexión."""
+        """Force a controlled drop of the current socket and trigger the reconnection manager."""
         if self._closing:
             return
         logger.warning("[%s] 🔄 Reconexión forzada: %s", self.__class__.__name__, reason)
@@ -255,11 +262,11 @@ class BaseDerivWSClient(ABC):
         self._trigger_disconnect_handler()
     
     def _rotation_allowed(self) -> bool:
-        """Las subclases deciden si es seguro rotar ahora (TradingClient: solo si está flat)."""
+        """Subclasses decide whether rotating now is safe (TradingClient: only when flat)."""
         return True
 
     async def _rotation_loop(self) -> None:
-        """Rota la conexión antes de que el servidor la cierre por TTL (~3600 s)."""
+        """Rotate the connection before the server closes it by TTL (~3600 s)."""
         cfg = self._reconnection_config
         if cfg.session_max_age <= 0:
             return
@@ -279,7 +286,7 @@ class BaseDerivWSClient(ABC):
                 return
 
     async def _watchdog_loop(self) -> None:
-        """Detecta conexiones zombie: abiertas pero sin tráfico desde hace demasiado."""
+        """Detect zombie connections: open but silent for too long."""
         cfg = self._reconnection_config
         if cfg.zombie_timeout <= 0:
             return
@@ -297,23 +304,23 @@ class BaseDerivWSClient(ABC):
                 await self.force_reconnect("conexión zombie detectada por watchdog")
                 return
     async def __aenter__(self):
-        """Enables the client to be used as an async context manager (async with)."""
+        """Enable usage as an async context manager (``async with``)."""
         await self.connect()
         return self
 
     async def __aexit__(self, *exc_info):
-        """Ensures clean disconnection when exiting the async context."""
+        """Ensure a clean disconnection when exiting the async context."""
         await self.disconnect()
 
     def _next_req_id(self) -> int:
-        """Generates a unique, sequential ID for each WebSocket request."""
+        """Generate a unique, sequential request id, skipping the reserved floor."""
         self._req_counter += 1
         if self._req_id_floor is not None and self._req_counter == self._req_id_floor:
             self._req_counter += 1
         return self._req_counter
 
     async def send(self, payload: dict[str, Any]) -> None:
-        """Sends a raw JSON payload over the WebSocket connection."""
+        """Send a raw JSON payload over the WebSocket. Triggers reconnection on failure."""
         if not self.is_connected or self._ws is None:
             raise DerivConnectionError("No conectado.")
         try:
@@ -324,7 +331,7 @@ class BaseDerivWSClient(ABC):
             raise DerivConnectionError(f"Error enviando mensaje: {exc}") from exc
 
     async def request(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Sends a request and awaits the synchronous response with a timeout."""
+        """Send a request and await its response, with timeout and API-error mapping."""
         req_id = self._next_req_id()
         fut = asyncio.get_running_loop().create_future()
         self._pending[req_id] = fut
@@ -343,7 +350,7 @@ class BaseDerivWSClient(ABC):
         return resp
 
     def _trigger_disconnect_handler(self) -> None:
-        """Programa _handle_disconnect como tarea independiente para evitar auto-cancelación."""
+        """Schedule _handle_disconnect as an independent task to avoid self-cancellation."""
         if self._closing:
             return
         if self._reconnect_task is None or self._reconnect_task.done():
@@ -353,7 +360,7 @@ class BaseDerivWSClient(ABC):
             )
 
     async def _recv_loop(self) -> None:
-        """Main loop that listens for server messages and routes them."""
+        """Main receive loop: reads server messages, resolves pending requests and routes streams."""
         try:
             while not self._closing:
                 ws = self._ws
@@ -407,7 +414,7 @@ class BaseDerivWSClient(ABC):
             pass
 
     async def _ping_loop(self) -> None:
-        """Envía pings de aplicación para mantener viva la sesión de Deriv."""
+        """Send application-level pings to keep the Deriv session alive."""
         client_name = self.__class__.__name__
         logger.info(
             "✅ [%s] Bucle de ping iniciado. Intervalo: %s segundos.",
@@ -467,7 +474,7 @@ class BaseDerivWSClient(ABC):
                 break
 
     async def _reconnect(self) -> bool:
-        """Reintenta conectar con limpieza completa de estado."""
+        """Retry the connection with a full cleanup of internal state."""
         try:
             self._fail_pending_requests("Reconectando...")
             await self._open_socket()
@@ -486,7 +493,7 @@ class BaseDerivWSClient(ABC):
             return False
 
     async def _resubscribe_all(self) -> None:
-        """Resuscribe todos los streams activos tras una reconexión."""
+        """Resubscribe all active streams after a reconnection."""
         for token, payload in list(self._active_subscriptions.items()):
             try:
                 logger.debug(
@@ -505,7 +512,7 @@ class BaseDerivWSClient(ABC):
                 raise
 
     async def _should_continue_retrying(self) -> bool:
-        """Evalúa si debe seguir reintentando según la estrategia configurada."""
+        """Evaluate whether to keep retrying according to the configured strategy."""
         cfg = self._reconnection_config
 
         if cfg.mode == ReconnectionMode.STOP_ON_FATAL:
@@ -523,7 +530,7 @@ class BaseDerivWSClient(ABC):
         return False
 
     async def _handle_disconnect(self) -> None:
-        """Manages retry logic and exponential backoff after a connection drop."""
+        """Reconnection state machine: backoff, retries, event callbacks and final shutdown."""
         if self._closing:
             for _, (_, q) in list(self._streams.items()):
                 q.put_nowait(None)
@@ -606,7 +613,7 @@ class BaseDerivWSClient(ABC):
                     return
 
     async def _process_stream_message(self, msg: dict[str, Any]) -> None:
-        """Enrutador genérico: envía el mensaje a las colas registradas."""
+        """Generic router: deliver the message to the registered queues."""
         msg_type = msg.get("msg_type")
         if msg_type:
             for _, (types, q) in list(self._streams.items()):
@@ -614,7 +621,7 @@ class BaseDerivWSClient(ABC):
                     q.put_nowait(msg)
 
     async def _stream(self, payload: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
-        """Generador genérico de suscripciones vía cola async."""
+        """Generic subscription generator backed by an async queue."""
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         msg_type = next(iter(payload))
 
@@ -645,9 +652,9 @@ class BaseDerivWSClient(ABC):
             self._active_subscriptions.pop(token, None)
 
     async def _on_connected(self) -> None:
-        """Hook for subclasses to execute custom logic upon connection."""
+        """Hook for subclasses to run custom logic upon connection."""
         pass
 
     async def _on_disconnected(self) -> None:
-        """Hook for subclasses to execute cleanup logic upon disconnection."""
+        """Hook for subclasses to run cleanup logic upon disconnection."""
         pass
