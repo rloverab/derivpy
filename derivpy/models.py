@@ -28,7 +28,7 @@ class Account(BaseModel):
     currency: str = ""
     group: str = ""
     status: str = ""
-    account_type: str = "" # "demo" | "real"
+    account_type: str = Field(default="", description="Account type (e.g., 'demo', 'real')")
 
     @property
     def is_demo(self) -> bool:
@@ -60,7 +60,7 @@ class Tick(BaseModel):
     bid: FloatTolerante = Field(default=None, exclude=True)
     ask: FloatTolerante = Field(default=None, exclude=True)
     pip_size: int = 2
-    subscription_id: str | None = Field(default=None, exclude=True)  # id para ``forget``
+    subscription_id: str | None = Field(default=None, exclude=True, description="ID for ``forget``")
 
     @property
     def datetime(self):
@@ -88,10 +88,10 @@ class Candle(BaseModel):
 class Proposal(BaseModel):
     """Response to ``proposal``: a quote for buying a contract."""
 
-    id: str                # se pasa a ``buy``
-    ask_price: float = 0.0 # precio máximo a pagar
-    payout: float = 0.0    # pago potencial
-    spot: float = 0.0      # spot actual del subyacente
+    id: str = Field(description="ID to be passed to ``buy``")
+    ask_price: float = Field(default=0.0, description="Maximum price to pay")
+    payout: float = Field(default=0.0, description="Potential payout")
+    spot: float = Field(default=0.0, description="Current spot of the underlying")
     longcode: str = ""
     raw: dict[str, Any] = Field(default_factory=dict, repr=False, exclude=True)
 
