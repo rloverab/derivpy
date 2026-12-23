@@ -1,22 +1,20 @@
 #!/usr/bin/env python3
-"""Ejemplo: bot de trading mínimo sobre una cuenta DEMO de Deriv.
+"""Example: minimal trading bot on a Deriv DEMO account.
 
-Necesitas un Personal Access Token (PAT) con scope ``trade`` y tu App ID:
+You need a Personal Access Token (PAT) with the ``trade`` scope and your App ID:
 
-* Créalos en https://home.deriv.com/dashboard/profile/api-tokens
-* Expórtalos como variables de entorno::
+* Create them at https://home.deriv.com/dashboard/profile/api-tokens
+* Copy ``.env.example`` to ``.env`` and fill in DERIV_TOKEN / DERIV_APP_ID
+  (or export them as environment variables).
 
-    export DERIV_TOKEN="tu-pat"
-    export DERIV_APP_ID="1000"
+The script:
 
-El script:
+1. Lists your accounts via REST and picks the first demo account.
+2. Opens the authenticated WebSocket (OTP flow) and prints the balance.
+3. Quotes and buys a 5-tick CALL contract on R_100.
+4. Monitors the contract until it settles and prints the result.
 
-1. Lista tus cuentas vía REST y escoge la primera demo.
-2. Abre el WebSocket autenticado (flujo OTP) y muestra el saldo.
-3. Cotiza y compra un contrato CALL de 5 ticks sobre R_100.
-4. Monitoriza el contrato hasta que liquida y muestra el resultado.
-
-⚠️  Usa SIEMPRE una cuenta demo para probar estrategias. Ejecutar::
+⚠️  ALWAYS use a demo account to test strategies. Run::
 
     python examples/trading_bot.py
 """
@@ -33,30 +31,29 @@ from derivpy import RestClient, TradingClient
 
 load_dotenv()
 
-
 async def main() -> None:
-    token = os.environ["DERIV_TOKEN"]      # PAT (o access token OAuth2)
-    app_id = os.environ.get("DERIV_APP_ID")  # obligatorio con PAT
+    token = os.environ["DERIV_TOKEN"]      # PAT (or OAuth2 access token)
+    app_id = os.environ.get("DERIV_APP_ID")  # required with a PAT
 
-    # 1) REST: descubrir las cuentas del titular del token.
+    # 1) REST: discover the token holder's accounts.
     rest = RestClient(token=token, app_id=app_id)
     accounts = await rest.list_accounts()
     for a in accounts:
-        print(f"Cuenta {a.account_id:>10} | {a.account_type:<4} | "
+        print(f"Account {a.account_id:>10} | {a.account_type:<4} | "
               f"{a.balance} {a.currency}")
 
     demo = next((a for a in accounts if a.account_type == "demo"), None)
     if demo is None:
-        raise SystemExit("No hay cuenta demo; crea una en la web de Deriv.")
+        raise SystemExit("No demo account found; create one on the Deriv website.")
 
-    # 2) WebSocket autenticado mediante URL OTP para esa cuenta.
+    # 2) Authenticated WebSocket via an OTP URL for that account.
     async with TradingClient(demo.account_id, token=token, app_id=app_id) as api:
         balance = await api.get_balance()
-        print(f"Saldo: {balance.balance} {balance.currency}")
+        print(f"Balance: {balance.balance} {balance.currency}")
 
-        # 3) Proponer → comprar (workflow oficial).
+        # 3) Propose → buy (official workflow).
         receipt = await api.trade(
-            contract_type="CALL",       # gana si el precio sube al expirar
+            contract_type="CALL",       # wins if the price is higher at expiry
             underlying_symbol="R_100",
             amount=10.0,                # stake
             basis="stake",
@@ -64,16 +61,15 @@ async def main() -> None:
             duration_unit="t",          # 5 ticks
             currency=demo.currency,
         )
-        print(f"Comprado contrato {receipt.contract_id} por {receipt.buy_price} "
-              f"(payout potencial {receipt.payout})")
+        print(f"Bought contract {receipt.contract_id} for {receipt.buy_price} "
+              f"(potential payout {receipt.payout})")
 
-        # 4) Monitorizar hasta el cierre.
+        # 4) Monitor until the contract closes.
         async for state in api.watch_contract(receipt.contract_id):
-            print(f"  estado={state.status:>8} profit={state.profit}")
+            print(f"  state={state.status:>8} profit={state.profit}")
 
         final = await api.get_balance()
-        print(f"Saldo final: {final.balance} {final.currency}")
-
+        print(f"Final balance: {final.balance} {final.currency}")
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")

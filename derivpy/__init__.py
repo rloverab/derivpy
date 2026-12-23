@@ -81,7 +81,7 @@ from .trading import TradingClient
 __version__ = "0.1.0"
 
 __all__ = [
-    # Clientes
+    # Clients
     "MarketDataClient",
     "TradingClient",
     "RestClient",
@@ -89,14 +89,14 @@ __all__ = [
     "build_authorize_url",
     "exchange_code",
     "parse_callback_url",
-    # Excepciones
+    # Exceptions
     "DerivError",
     "DerivAPIError",
     "DerivAuthError",
     "DerivRateLimitError",
     "DerivConnectionError",
     "DerivTimeoutError",
-    # Modelos
+    # Models
     "Account",
     "Balance",
     "BuyReceipt",

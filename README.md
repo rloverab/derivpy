@@ -229,7 +229,7 @@ notice. No warranty of any kind.
 
 # Español
 
-[English](#derivpy) | **Español**
+[English](#derivpy) | [Español](#español)
 
 Librería ligera y legible en **Python ≥ 3.12** para interactuar con la API de Deriv
 (datos de mercado, autenticación y trading de opciones). Pensada para consumo

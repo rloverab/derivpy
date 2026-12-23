@@ -1,11 +1,11 @@
-"""Tests offline de ``derivpy`` usando un servidor WebSocket local falso.
+"""Offline tests for ``derivpy`` using a fake local WebSocket server.
 
-No tocan la red externa: se levanta ``websockets.serve`` en localhost que
-imita el protocolo JSON de Deriv (req_id, msg_type, streams, errores).
+They never touch the external network: ``websockets.serve`` is started on
+localhost and mimics Deriv's JSON protocol (req_id, msg_type, streams, errors).
 
-Ejecutar::
+Run::
 
-    python -m pytest tests/  (o)  python tests/test_derivpy.py
+    python -m pytest tests/  (or)  python tests/test_clients.py
 """
 
 from __future__ import annotations
@@ -22,14 +22,13 @@ from derivpy.trading import TradingClient
 
 HOST = "localhost"
 
-
 async def fake_server(ws: websockets.ServerConnection) -> None:
-    """Servidor que responde como el gateway de Deriv."""
+    """Server that replies like the Deriv gateway."""
     async for raw in ws:
         msg = json.loads(raw)
         req_id = msg.get("req_id")
 
-        # Error simulado para pedir OTP de cuenta inexistente.
+        # Simulated error for an invalid symbol request.
         if "ticks" in msg and msg["ticks"] == "BAD":
             await ws.send(json.dumps(
                 {"error": {"code": "InputValidationFailed", "message": "bad symbol"},
@@ -47,7 +46,7 @@ async def fake_server(ws: websockets.ServerConnection) -> None:
             }
             await ws.send(json.dumps(reply))
             if msg.get("subscribe") == 1:
-                for i in range(3):  # empuja algunos updates al stream
+                for i in range(3):  # push a few stream updates
                     await ws.send(json.dumps({
                         "msg_type": "tick",
                         "tick": {"symbol": msg["ticks"], "epoch": 1700000001 + i,
@@ -67,7 +66,7 @@ async def fake_server(ws: websockets.ServerConnection) -> None:
             }
             await ws.send(json.dumps(reply))
             if msg.get("subscribe") == 1:
-                # luego empuja velas parciales (msg_type ohlc), sin req_id
+                # then push partial candles (msg_type ohlc), without req_id
                 for i in range(2):
                     await ws.send(json.dumps({
                         "msg_type": "ohlc",
@@ -92,7 +91,7 @@ async def fake_server(ws: websockets.ServerConnection) -> None:
                         "display_name": "Volatility 100 Index",
                         "market": "synthetic_index",
                         "symbol_type": "pseudoforex",
-                        # Campos requeridos por la validación estricta de Pydantic v2
+                        # Fields required by strict Pydantic v2 validation
                         "exchange_is_open": True,
                         "is_trading_suspended": False,
                         "pip_size": 2,
@@ -115,10 +114,10 @@ async def fake_server(ws: websockets.ServerConnection) -> None:
             if msg.get("subscribe") == 1:
                 reply["subscription"] = {"id": "bal-1"}
             await ws.send(json.dumps(reply))
-            
+
             if msg.get("subscribe") == 1:
-                # Enviamos el update inmediatamente como un mensaje separado en el stream.
-                # Esto evita condiciones de carrera y cierres prematuros de conexión en el mock.
+                # Send the update immediately as a separate stream message.
+                # This avoids race conditions and premature connection closes in the mock.
                 await ws.send(json.dumps({
                     "msg_type": "balance",
                     "balance": {**body, "balance": 10050.0}
@@ -182,22 +181,22 @@ async def fake_server(ws: websockets.ServerConnection) -> None:
             "msg_type": "error", **({"req_id": req_id} if req_id else {}),
         }))
 
-
 class FakeWSMixin:
-    """Arranca el servidor falso y patchea las URLs de los clientes."""
+    """Starts the fake server and patches the clients' URLs."""
 
     @classmethod
     def setUpClass(cls):
         cls.server = None
 
     async def start_server(self):
+        """Start the fake gateway on an ephemeral port and return its URL."""
         self.server = await websockets.serve(fake_server, HOST, 0)
         self.port = self.server.sockets[0].getsockname()[1]
         return f"ws://{HOST}:{self.port}"
 
-
 class TestMarketData(FakeWSMixin, unittest.IsolatedAsyncioTestCase):
     async def test_candles_and_ticks_stream(self):
+        """Candles, symbols and live streams parse into typed models."""
         url = await self.start_server()
         try:
             api = MarketDataClient(url=url)
@@ -227,6 +226,7 @@ class TestMarketData(FakeWSMixin, unittest.IsolatedAsyncioTestCase):
             await self.server.wait_closed()
 
     async def test_error_raises_api_exception(self):
+        """API error objects surface as DerivAPIError with the original code."""
         url = await self.start_server()
         try:
             api = MarketDataClient(url=url)
@@ -238,15 +238,16 @@ class TestMarketData(FakeWSMixin, unittest.IsolatedAsyncioTestCase):
             self.server.close()
             await self.server.wait_closed()
 
-
 class TestTrading(FakeWSMixin, unittest.IsolatedAsyncioTestCase):
     async def make_client(self, url: str) -> TradingClient:
+        """Build a TradingClient whose OTP fetch points to the fake server."""
         client = TradingClient("CRD1", token="fake", app_id="1")
-        # Sustituye la obtención de OTP REST por la URL del servidor falso.
+        # Replace the REST OTP fetch with the fake server URL.
         client._rest.get_otp_ws_url = lambda account_id: _coro(url)  # type: ignore[method-assign]
         return client
 
     async def test_full_trade_cycle(self):
+        """Full cycle: balance → propose → buy → watch → balance stream → sell."""
         url = await self.start_server()
         try:
             client = await self.make_client(url)
@@ -264,19 +265,19 @@ class TestTrading(FakeWSMixin, unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(receipt.contract_id, 42)
 
                 states = [s async for s in client.watch_contract(42)]
-                self.assertGreaterEqual(len(states), 2)   # >= abierto -> cerrado
+                self.assertGreaterEqual(len(states), 2)   # >= open -> closed
                 self.assertTrue(states[0].is_open)
-                self.assertFalse(states[-1].is_open)      # se detuvo al cerrar
+                self.assertFalse(states[-1].is_open)      # stopped when the contract closed
                 self.assertEqual(states[-1].profit, 9.8)
 
                 balances = []
                 async for bal in client.watch_balance():
                     balances.append(bal.balance)
-                    # Esperamos a recibir el update del stream (3er elemento)
+                    # Wait for the stream update (3rd item)
                     if len(balances) >= 3:
                         break
-                
-                # Verificamos que la transición final sea la correcta
+
+                # Verify the final transition is correct
                 self.assertEqual(balances[-2:], [10000.0, 10050.0])
 
                 sold = await client.sell(42, 0)
@@ -286,6 +287,7 @@ class TestTrading(FakeWSMixin, unittest.IsolatedAsyncioTestCase):
             await self.server.wait_closed()
 
     async def test_auth_error_maps_correctly(self):
+        """Unknown calls raise DerivAPIError instead of hanging."""
         url = await self.start_server()
         try:
             client = await self.make_client(url)
@@ -296,24 +298,23 @@ class TestTrading(FakeWSMixin, unittest.IsolatedAsyncioTestCase):
             self.server.close()
             await self.server.wait_closed()
 
-
 async def _coro(value):
-    """Future ya resuelto: stub de RestClient.get_otp_ws_url."""
+    """Already-resolved coroutine: stub for RestClient.get_otp_ws_url."""
     return value
 
-
-# Smoke test de modelos puros (sin red)
+# Pure-model smoke tests (no network)
 class TestModels(unittest.TestCase):
     def test_tick_from_api(self):
+        """Tick coerces string numbers into float/int."""
         t = Tick.model_validate({"symbol": "R_10", "epoch": 1, "quote": "10.5", "pip_size": "1"})
         self.assertEqual(t.quote, 10.5)
         self.assertEqual(t.pip_size, 1)
 
     def test_open_contract_is_open(self):
+        """is_open is True while no close flag is set."""
         oc = OpenContract.model_validate({"contract_id": 1, "status": "open", "is_sold": 0,
                                     "is_expired": 0, "is_settled": 0})
         self.assertTrue(oc.is_open)
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

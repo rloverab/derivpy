@@ -395,7 +395,7 @@ class TradingClient(BaseDerivWSClient):
             payload["duration"] = duration
             payload["duration_unit"] = duration_unit
         else:
-            raise ValueError("propose() requiere 'duration'+'duration_unit' o 'date_expiry'.")
+            raise ValueError("propose() requires 'duration'+'duration_unit' or 'date_expiry'.")
         payload.update(extra)
 
         resp = await self.request(payload)

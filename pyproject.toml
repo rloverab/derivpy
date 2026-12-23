@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "derivpy"
 version = "0.1.0"
-description = "Librería ligera y legible (asyncio) para interactuar con la API de Deriv (www.deriv.com)."
+description = "Lightweight, readable asyncio client for the Deriv API (www.deriv.com)."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
