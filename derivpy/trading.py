@@ -1,61 +1,45 @@
-"""Cliente de trading autenticado sobre WebSocket (gateway OTP).
+# trading.py
+"""Authenticated trading client over WebSocket (OTP gateway).
 
-Flujo (https://developers.deriv.com/llms/getting-started.md):
-
-1. Con el Bearer token (OAuth2 o PAT) se pide una URL OTP por REST:
+Flow:
+1. With the Bearer token (OAuth2 or PAT), request an OTP URL via REST:
    ``POST /trading/v1/options/accounts/{accountId}/otp``.
-2. Se conecta a esa URL (``wss://.../ws/demo?otp=...`` o ``/ws/real``). No hay
-   ningún handshake de autenticación dentro del WebSocket: la conexión ya está
-   asociada a la cuenta.
-3. Se envían/reciben mensajes JSON con el protocolo clásico de Deriv
+2. Connect to that URL (``wss://.../ws/demo?otp=...`` or ``/ws/real``).
+3. Send/receive JSON messages using the classic Deriv protocol
    (``proposal``, ``buy``, ``sell``, ``balance``, ``portfolio``…).
-
-El cliente gestiona en segundo plano: keep-alive (``ping`` cada ~30 s),
-correlación petición/respuesta vía ``req_id``, despacho de streams a callbacks
-y reconexión automática pidiendo una URL OTP nueva.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 
-import websockets
+from derivpy.reconnection import ReconnectionConfig
 
 from . import _constants as C
-from .exceptions import DerivAuthError, DerivConnectionError, DerivTimeoutError
-from .models import Balance, BuyReceipt, OpenContract, Proposal, SellReceipt
+from ._base_client import BaseDerivWSClient
+from .models import Balance, BuyReceipt, Contract, OpenContract, Proposal, SellReceipt, Transaction
 from .rest import RestClient
+from .exceptions import DerivConnectionError
 
 logger = logging.getLogger("derivpy.trading")
 
-#: Callback de stream: recibe el dict crudo del mensaje. Puede ser sync o async.
 StreamHandler = Callable[[dict[str, Any]], Any | Awaitable[Any]]
 
 
-class TradingClient:
-    """Cliente autenticado para operar sobre una cuenta de Deriv.
+class TradingClient(BaseDerivWSClient):
+    """Authenticated client for trading on a Deriv account.
 
     Args:
-        account_id: ID de cuenta (el devuelto por ``GET /trading/v1/options/accounts``).
-        token: Bearer token OAuth2 **o** Personal Access Token con scope ``trade``.
-        app_id: App ID; obligatorio si ``token`` es un PAT.
-        request_timeout: segundos de espera máxima por respuesta a una petición.
-        ping_interval: segundos entre pings de keep-alive (0 lo desactiva).
-        max_reconnect_attempts: intentos de reconexión antes de fallar.
-
-    Ejemplo::
-
-        async with TradingClient(account_id, token, app_id) as api:
-            prop = await api.propose(contract_type="CALL", amount=10, ...)
-            receipt = await api.buy(prop.id, prop.ask_price)
-            async for state in api.watch_contract(receipt.contract_id):
-                if not state.is_open:
-                    break
+        account_id: target account (discover it with ``RestClient.list_accounts()``).
+        token: OAuth2 access token or PAT.
+        app_id: application ID; required with a PAT.
+        request_timeout: per-request timeout in seconds.
+        ping_interval: seconds between keep-alive pings.
+        reconnection_config: reconnection strategy configuration.
     """
 
     def __init__(
@@ -66,295 +50,307 @@ class TradingClient:
         *,
         request_timeout: float = C.DEFAULT_REQUEST_TIMEOUT,
         ping_interval: float = C.DEFAULT_PING_INTERVAL,
-        max_reconnect_attempts: int = C.DEFAULT_MAX_RECONNECT_ATTEMPTS,
+        reconnection_config: ReconnectionConfig | None = None,
     ) -> None:
+        super().__init__(
+            "",
+            request_timeout=request_timeout,
+            ping_interval=ping_interval,
+            reconnection_config=reconnection_config,
+        )
         self.account_id = str(account_id)
-        self._rest = RestClient(token=token, app_id=app_id)
-        self.request_timeout = request_timeout
-        self.ping_interval = ping_interval
-        self.max_reconnect_attempts = max_reconnect_attempts
-
-        self._ws: websockets.ClientConnection | None = None
-        self._recv_task: asyncio.Task[None] | None = None
-        self._ping_task: asyncio.Task[None] | None = None
-        self._req_counter = 0
-        #: Primer ``req_id`` visto en un mensaje entrante. Deriv lo "adopta" y lo
-        #: reenvía en los mensajes de stream posteriores; al reservarlo evitamos
-        #: que colisione con nuestras peticiones futuras.
-        self._req_id_floor: int | None = None
-        # req_id -> Future que resuelve la PRIMERA respuesta con ese id.
-        self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
-        # msg_type -> handlers de streams (ticks, balance, poc…)
-        self._streams: dict[str, list[StreamHandler]] = {}
+        self._rest = RestClient(token=token, app_id=app_id, timeout=10.0)
+        self._subscriptions: dict[str, list[tuple[dict[str, Any], StreamHandler]]] = {}
         self._connected = asyncio.Event()
-        self._closing = False
+        self._busy = False  # True mientras hay una operación de trading en curso
 
     # ------------------------------------------------------------------ #
-    # Ciclo de vida
+    # Life cycle
     # ------------------------------------------------------------------ #
     async def connect(self) -> None:
-        """Pide un OTP por REST y abre la conexión WebSocket."""
+        """Request an OTP via REST and open the WebSocket connection."""
         self._closing = False
+        self._connected.clear()
         url = await self._rest.get_otp_ws_url(self.account_id)
-        try:
-            self._ws = await websockets.connect(
-                url, open_timeout=self.request_timeout, close_timeout=5
-            )
-        except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as exc:
-            raise DerivConnectionError(f"No se pudo conectar al WebSocket OTP: {exc}") from exc
-
+        self._url = url
+        await self._open_socket()
         self._connected.set()
-        self._recv_task = asyncio.create_task(self._recv_loop(), name="deriv-recv")
-        if self.ping_interval:
-            self._ping_task = asyncio.create_task(self._ping_loop(), name="deriv-ping")
+        self._connection_event.set()
         logger.info("Conectado a gateway de trading (cuenta %s)", self.account_id)
 
     async def disconnect(self) -> None:
-        """Cierra la conexión y cancela las tareas internas."""
-        self._closing = True
+        """Close the connection and clear the trading-connected flag."""
         self._connected.clear()
-        for task in (self._recv_task, self._ping_task):
-            if task:
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
-        self._recv_task = self._ping_task = None
-        if self._ws is not None:
-            with contextlib.suppress(Exception):
-                await self._ws.close()
-            self._ws = None
-        # Fallar todas las peticiones pendientes.
-        for fut in self._pending.values():
-            if not fut.done():
-                fut.set_exception(DerivConnectionError("Conexión cerrada"))
-        self._pending.clear()
+        await super().disconnect()
 
-    async def __aenter__(self) -> TradingClient:
-        await self.connect()
-        return self
+    async def _reconnect(self) -> bool:
+        """Reconnect by obtaining a fresh OTP and restoring subscriptions."""
+        try:
+            logger.info("[TradingClient] Intentando reconexión (cuenta %s)...", self.account_id)
+            self._connected.clear()
+            self._connection_event.clear()
+            self._fail_pending_requests("Reconectando TradingClient...")
 
-    async def __aexit__(self, *exc_info: object) -> None:
-        await self.disconnect()
+            logger.debug("[TradingClient] Solicitando nuevo OTP para cuenta %s...", self.account_id)
+            url = await self._rest.get_otp_ws_url(self.account_id)
+            self._url = url
+            logger.debug("[TradingClient] ✅ URL de WebSocket con OTP obtenida exitosamente.")
+
+            await self._open_socket()
+            await self._resubscribe_all()
+
+            self._connected.set()
+            self._connection_event.set()
+            logger.info("[TradingClient] ✅ Reconexión exitosa (cuenta %s)", self.account_id)
+            return True
+
+        except Exception as exc:
+            if isinstance(exc, DerivConnectionError):
+                # Fallo transitorio esperado (red caída, timeout): WARNING.
+                # exc_info=True se conserva: el archivo de log guarda el traceback
+                # completo; la consola de la aplicación decide cómo mostrarlo.
+                logger.warning(
+                    "[TradingClient] ⚠️ Fallo de red en reconexión (cuenta %s): %s",
+                    self.account_id, exc, exc_info=True,
+                )
+            else:
+                # Error inesperado (bug, auth, parsing): ERROR con traceback.
+                logger.error(
+                    "[TradingClient] ❌ Error inesperado en reconexión: %s",
+                    exc, exc_info=True,
+                )
+            self._connected.clear()
+            self._connection_event.clear()
+            await self._cancel_background_tasks()
+            await self._close_socket()
+            return False
 
     @property
-    def is_connected(self) -> bool:
-        """True si la conexión WebSocket está activa."""
-        return self._ws is not None and self._connected.is_set()
+    def is_connection_stable(self) -> bool:
+        """True if the socket is open, the OTP session is active and no reconnection is in progress."""
+        return super().is_connection_stable and self._connected.is_set()
 
-    # ------------------------------------------------------------------ #
-    # Envío / recepción
-    # ------------------------------------------------------------------ #
-    def _next_req_id(self) -> int:
-        self._req_counter += 1
-        if self._req_id_floor is not None and self._req_counter == self._req_id_floor:
-            # Reservado por el servidor (ver `_req_id_floor`).
-            self._req_counter += 1
-        return self._req_counter
+    def _rotation_allowed(self) -> bool:
+        """Do not rotate while a trade is in flight; the rotation loop retries in 5 s."""
+        return not self._busy
 
-    async def send(self, payload: dict[str, Any]) -> None:
-        """Envía un mensaje JSON crudo (sin esperar respuesta)."""
-        if not self.is_connected or self._ws is None:
-            raise DerivConnectionError("La conexión no está abierta; llama a connect() primero.")
+    @contextlib.asynccontextmanager
+    async def trading_section(self):
+        """Mark the client as busy so session rotation waits until the block finishes."""
+        self._busy = True
         try:
-            await self._ws.send(json.dumps(payload))
-        except websockets.WebSocketException as exc:
-            raise DerivConnectionError(f"Fallo al enviar: {exc}") from exc
-
-    async def request(self, payload: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
-        """Envía una petición y espera su primera respuesta (por ``req_id``).
-
-        Las respuestas con objeto ``error`` lanzan la excepción adecuada
-        (:class:`DerivAuthError`, :class:`DerivRateLimitError` o
-        :class:`DerivAPIError`).
-        """
-        from .exceptions import DerivAPIError  # local para evitar ciclo
-
-        req_id = self._next_req_id()
-        message = {**payload, "req_id": req_id}
-        fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
-        self._pending[req_id] = fut
-        try:
-            await self.send(message)
-            resp = await asyncio.wait_for(fut, timeout or self.request_timeout)
-        except asyncio.TimeoutError as exc:
-            raise DerivTimeoutError(f"Timeout esperando respuesta a '{payload}'") from exc
+            yield
         finally:
-            self._pending.pop(req_id, None)
+            self._busy = False
 
-        err = resp.get("error")
-        if err:
-            code, msg = err.get("code"), err.get("message", "")
-            if code in ("InvalidToken", "AuthorizationRequired", "OTPExpired"):
-                raise DerivAuthError(code, msg)
-            if code == "RateLimit":
-                from .exceptions import DerivRateLimitError
-
-                raise DerivRateLimitError(code, msg)
-            raise DerivAPIError(code, msg)
-        return resp
-
+    # ------------------------------------------------------------------ #
+    # Sending / receiving
+    # ------------------------------------------------------------------ #
     async def subscribe(self, payload: dict[str, Any], handler: StreamHandler) -> dict[str, Any]:
-        """Envía una petición con ``subscribe: 1`` y registra ``handler``.
-
-        El primer mensaje (la respuesta inicial) se devuelve también como dict;
-        los siguientes llegan a ``handler`` en caliente.
-        """
+        """Send a request with ``subscribe: 1`` and register ``handler`` for its stream."""
         msg_type = next(iter(payload))
-        self._streams.setdefault(msg_type, []).append(handler)
+
+        if msg_type not in self._subscriptions:
+            self._subscriptions[msg_type] = []
+        self._subscriptions[msg_type].append((dict(payload), handler))
+
         try:
             return await self.request({**payload, "subscribe": 1})
         except BaseException:
             self.remove_handler(msg_type, handler)
             raise
 
-    def remove_handler(self, msg_type: str, handler: StreamHandler | None = None) -> None:
-        """Quita un callback (o todos) para un ``msg_type`` dado."""
-        if handler is None:
-            self._streams.pop(msg_type, None)
-        else:
-            handlers = self._streams.get(msg_type, [])
-            if handler in handlers:
-                handlers.remove(handler)
+    def remove_handler(self, msg_type: str, handler: StreamHandler) -> None:
+        """Remove a specific callback for a given ``msg_type``."""
+        subs = self._subscriptions.get(msg_type, [])
+        self._subscriptions[msg_type] = [
+            (payload, h) for payload, h in subs if h != handler
+        ]
+        if not self._subscriptions[msg_type]:
+            self._subscriptions.pop(msg_type, None)
 
     async def forget(self, subscription_id: str) -> dict[str, Any]:
-        """``forget`` — cancela una suscripción concreta por su id."""
+        """``forget`` — cancel a single subscription by its id."""
         return await self.request({"forget": subscription_id})
 
     async def forget_all(self, *msg_types: str) -> dict[str, Any]:
-        """``forget_all`` — cancela todas las suscripciones de esos tipos."""
+        """``forget_all`` — cancel all subscriptions of the given message types."""
         return await self.request({"forget_all": list(msg_types)})
 
     # ------------------------------------------------------------------ #
-    # Loops internos + reconexión
+    # Message router override (uses callbacks, not queues)
     # ------------------------------------------------------------------ #
-    async def _recv_loop(self) -> None:
-        while not self._closing:
-            try:
-                assert self._ws is not None
-                raw = await self._ws.recv()
-            except (websockets.ConnectionClosed, AssertionError):
-                if self._closing:
-                    return
-                logger.warning("Conexión caída; reintentando…")
-                if not await self._reconnect():
-                    return
-                continue
-
-            try:
-                msg = json.loads(raw)
-            except json.JSONDecodeError:
-                logger.debug("Mensaje no-JSON ignorado: %r", raw[:200])
-                continue
-            self._dispatch(msg)
-
-    def _dispatch(self, msg: dict[str, Any]) -> None:
-        """Reparte un mensaje: futures pendientes primero, luego streams."""
-        req_id = msg.get("req_id")
-        if req_id is not None:
-            if self._req_id_floor is None:
-                # El gateway Deriv "adopta" el primer req_id que ve y lo reenvía
-                # en todos los mensajes de stream; lo reservamos para no
-                # colisionar con peticiones propias futuras.
-                self._req_id_floor = int(req_id)
-            fut = self._pending.get(req_id)
-            if fut is not None and not fut.done():
-                fut.set_result(msg)
-                # No hacemos return: un mensaje puede ser respuesta Y stream.
-        for handler in list(self._streams.get(msg.get("msg_type", ""), [])):
+    async def _process_stream_message(self, msg: dict[str, Any]) -> None:
+        """Dispatch stream messages to the registered callbacks."""
+        msg_type = msg.get("msg_type", "")
+        subs = self._subscriptions.get(msg_type, [])
+        for _, handler in list(subs):
             try:
                 result = handler(msg)
                 if asyncio.iscoroutine(result):
                     asyncio.create_task(result)
-            except Exception:  # un callback roto no debe tumbar el cliente
-                logger.exception("Error en handler de stream %s", msg.get("msg_type"))
+            except Exception:
+                logger.exception("Error en handler de stream %s", msg_type)
 
-    async def _ping_loop(self) -> None:
-        while not self._closing:
-            await asyncio.sleep(self.ping_interval)
-            if self.is_connected:
-                with contextlib.suppress(DerivConnectionError):
-                    await self.send({"ping": 1})
+    async def _resubscribe_all(self) -> None:
+        """Resubscribe all active streams after a reconnection."""
+        for msg_type, subs in list(self._subscriptions.items()):
+            for payload, _ in list(subs):
+                try:
+                    logger.debug("[%s] Resuscribiendo %s...", self.__class__.__name__, msg_type)
+                    await self.request({**payload, "subscribe": 1})
+                except Exception as exc:
+                    logger.error(
+                        "[%s] Error al resuscribir %s: %s",
+                        self.__class__.__name__,
+                        msg_type,
+                        exc,
+                    )
+                    raise
 
-    async def _reconnect(self) -> bool:
-        """Reintenta conectar con backoff exponencial. True si lo logró."""
-        delay = 1.0
-        for attempt in range(1, self.max_reconnect_attempts + 1):
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 30.0)
-            logger.info("Reconexión %d/%d…", attempt, self.max_reconnect_attempts)
-            try:
-                await self.disconnect_quietly()
-                await self.connect()  # pide OTP NUEVO: el anterior caducó
-                return True
-            except (DerivConnectionError, DerivAuthError) as exc:
-                logger.warning("Fallo de reconexión: %s", exc)
-        logger.error("No se pudo reconectar tras %d intentos.", self.max_reconnect_attempts)
-        for fut in self._pending.values():
-            if not fut.done():
-                fut.set_exception(DerivConnectionError("Reconexión agotada"))
-        return False
+    async def get_balance(self) -> Balance:
+        """``balance`` — take a snapshot of the current account balance.
 
-    async def disconnect_quietly(self) -> None:
-        """Cierra sin propagar errores (uso interno de reconexión)."""
-        with contextlib.suppress(Exception):
-            await self.disconnect()
-
-    # ------------------------------------------------------------------ #
-    # API de alto nivel: datos de cuenta
-    # ------------------------------------------------------------------ #
-    async def get_server_time(self) -> int:
-        """``time`` — hora del servidor (epoch)."""
-        resp = await self.request({"time": 1})
-        return int(resp["time"])
-
-    async def get_balance(self, subscribe: bool = False) -> Balance | dict[str, Any]:
-        """``balance`` — saldo actual (o suscripción a cambios)."""
-        if subscribe:
-            return await self.request({"balance": 1})  # inicial; updates via watch_balance
+        Note: for real-time balance updates use ``watch_balance()`` instead.
+        """
         resp = await self.request({"balance": 1})
-        return Balance.from_api(resp["balance"])
+        return Balance.model_validate(resp["balance"])
 
-    async def watch_balance(self, handler: Callable[[Balance], Any]) -> dict[str, Any]:
-        """Suscribe el stream ``balance``; ``handler(Balance)`` en cada cambio.
+    async def watch_balance(self) -> AsyncIterator[Balance]:
+        """Live stream of the account balance. Yields the initial snapshot first."""
+        queue: asyncio.Queue[Balance | None] = asyncio.Queue()
+
+        def _on_msg(msg: dict[str, Any]) -> None:
+            bal = msg.get("balance")
+            if bal:
+                queue.put_nowait(Balance.model_validate(bal))
+
+        initial = await self.subscribe({"balance": 1}, _on_msg)
+
+        try:
+            first = initial.get("balance")
+            if first:
+                yield Balance.model_validate(first)
+
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                yield item
+        finally:
+            sub_id = initial.get("subscription", {}).get("id")
+            if sub_id:
+                with contextlib.suppress(Exception):
+                    await self.forget(sub_id)
+            self.remove_handler("balance", _on_msg)
+
+    async def get_profit_table(
+        self,
+        contract_type: list[str] | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        description: Literal[0, 1] | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+        sort: Literal["ASC", "DESC"] | None = None,
+        passthrough: dict | None = None,
+        req_id: int | None = None,
+    ) -> list[Transaction]:
+        """``profit_table`` — retrieve a summary of account profit/loss.
 
         Args:
-            handler: callback (sync o async) que recibe un :class:`Balance`.
-
-        Returns:
-            El mensaje inicial (dict crudo), cuyo ``subscription.id`` sirve para
-            cancelar la suscripción con :meth:`forget`.
+            contract_type: filter by contract types (e.g. ["CALL", "PUT"]).
+            date_from: start date (epoch or date string).
+            date_to: end date (epoch or date string).
+            description: 1 to include full contract descriptions, 0 otherwise.
+            limit: maximum records to return.
+            offset: records to skip (pagination).
+            sort: "ASC" or "DESC".
+            passthrough: arbitrary dict echoed back in the response.
+            req_id: custom request id.
         """
+        payload: dict[str, Any] = {"profit_table": 1}
 
-        def _on_msg(msg: dict[str, Any]) -> Any:
-            return handler(Balance.from_api(msg["balance"]))
+        if contract_type is not None:
+            payload["contract_type"] = contract_type
+        if date_from is not None:
+            payload["date_from"] = date_from
+        if date_to is not None:
+            payload["date_to"] = date_to
+        if description is not None:
+            payload["description"] = description
+        if limit is not None:
+            payload["limit"] = limit
+        if offset is not None:
+            payload["offset"] = offset
+        if sort is not None:
+            payload["sort"] = sort
+        if passthrough is not None:
+            payload["passthrough"] = passthrough
+        if req_id is not None:
+            payload["req_id"] = req_id
 
-        return await self.subscribe({"balance": 1}, _on_msg)
-
-    async def get_portfolio(self) -> list[dict[str, Any]]:
-        """``portfolio`` — contratos abiertos (lista cruda)."""
-        resp = await self.request({"portfolio": 1})
-        return resp.get("portfolio", [])
-
-    async def get_transactions(self, subscribe: bool = False) -> list[dict[str, Any]]:
-        """``transaction`` — historial de transacciones recientes."""
-        payload: dict[str, Any] = {"transaction": 1}
-        if subscribe:
-            payload["subscribe"] = 1
         resp = await self.request(payload)
-        return resp.get("transactions", [])
+        profit_data = resp.get("profit_table") or {}
+        transactions = profit_data.get("transactions") or []
+        return [Transaction.model_validate(transaction) for transaction in transactions]
 
-    async def get_statement(self, **params: Any) -> list[dict[str, Any]]:
-        """``statement`` — extracto de movimientos (``limit``, ``date_from``…)."""
-        resp = await self.request({"statement": 1, **params})
-        return resp.get("statements", [])
+    async def get_portfolio(self) -> list[Contract]:
+        """``portfolio`` — currently open contracts."""
+        resp = await self.request({"portfolio": 1})
+        portfolio = resp.get("portfolio") or {}
+        contracts = portfolio.get("contracts") or []
+        return [Contract.model_validate(contract) for contract in contracts]
 
-    async def get_profit_table(self, **params: Any) -> list[dict[str, Any]]:
-        """``profit_table`` — tabla de resultados (``sortby``, ``limit``…)."""
-        resp = await self.request({"profit_table": 1, **params})
-        return resp.get("profit_table", [])
+    async def get_statement(
+        self,
+        action_type: Literal["buy", "sell", "deposit", "withdrawal"] | None = None,
+        date_from: int | None = None,
+        date_to: int | None = None,
+        description: Literal[0, 1] | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+        passthrough: dict | None = None,
+        req_id: int | None = None,
+    ) -> list[Transaction]:
+        """``statement`` — retrieve the account statement.
+
+        Args:
+            action_type: filter by action ("buy", "sell", "deposit", "withdrawal").
+            date_from: epoch lower bound.
+            date_to: epoch upper bound.
+            description: 1 to include full descriptions, 0 otherwise.
+            limit: maximum records (capped at 999).
+            offset: records to skip (pagination).
+            passthrough: arbitrary dict echoed back in the response.
+            req_id: custom request id.
+        """
+        payload: dict[str, Any] = {"statement": 1}
+
+        if action_type is not None:
+            payload["action_type"] = action_type
+        if date_from is not None:
+            payload["date_from"] = min(max(0, date_from), 9999999999)
+        if date_to is not None:
+            payload["date_to"] = min(max(0, date_to), 9999999999)
+        if description is not None:
+            payload["description"] = description
+        if limit is not None:
+            payload["limit"] = min(max(0, limit), 999)
+        if offset is not None:
+            payload["offset"] = max(0, offset)
+        if passthrough is not None:
+            payload["passthrough"] = passthrough
+        if req_id is not None:
+            payload["req_id"] = req_id
+
+        resp = await self.request(payload)
+        statement = resp.get("statement") or {}
+        transactions = statement.get("transactions") or []
+        return [Transaction.model_validate(transaction) for transaction in transactions]
 
     # ------------------------------------------------------------------ #
-    # API de alto nivel: cotizar y operar
+    # High-level API: quote and trade
     # ------------------------------------------------------------------ #
     async def propose(
         self,
@@ -369,12 +365,21 @@ class TradingClient:
         date_expiry: int | None = None,
         **extra: Any,
     ) -> Proposal:
-        """``proposal`` — cotiza un contrato. Campos obligatorios según la doc:
+        """``proposal`` — get a price quote for a contract.
 
-        ``contract_type``, ``underlying_symbol``, ``currency`` y bien
-        ``duration``+``duration_unit`` o ``date_expiry``. ``extra`` admite
-        ``barrier``, ``barrier2``, ``multiplier``, ``growth_rate``,
-        ``selected_tick``, ``limit_order``…
+        Args:
+            contract_type: e.g. "CALL" / "PUT".
+            underlying_symbol: e.g. "R_100".
+            amount: stake or payout, depending on ``basis``.
+            duration: contract duration (requires ``duration_unit``).
+            duration_unit: "t" (ticks), "s", "m", "h" or "d".
+            currency: contract currency.
+            basis: "stake" or "payout".
+            date_expiry: epoch expiry (alternative to duration).
+            **extra: additional raw API fields merged into the payload.
+
+        Raises:
+            ValueError: if neither ``duration`` nor ``date_expiry`` is provided.
         """
         payload: dict[str, Any] = {
             "proposal": 1,
@@ -390,31 +395,26 @@ class TradingClient:
             payload["duration"] = duration
             payload["duration_unit"] = duration_unit
         else:
-            raise ValueError("propose() requiere 'duration'+'duration_unit' o 'date_expiry'.")
+            raise ValueError("propose() requires 'duration'+'duration_unit' or 'date_expiry'.")
         payload.update(extra)
 
         resp = await self.request(payload)
-        return Proposal.from_api(resp["proposal"])
+        return Proposal.model_validate(resp["proposal"])
 
     async def buy(self, proposal_id: str, price: float) -> BuyReceipt:
-        """``buy`` — compra el contrato cotizado.
+        """``buy`` — purchase a previously quoted contract.
 
         Args:
-            proposal_id: ``id`` de la respuesta de :meth:`propose`.
-            price: precio máximo aceptado (usa ``ask_price`` de la propuesta).
+            proposal_id: id from the ``proposal`` response.
+            price: maximum price to pay (usually ``proposal.ask_price``).
         """
         resp = await self.request({"buy": proposal_id, "price": price})
-        return BuyReceipt.from_api(resp["buy"])
+        return BuyReceipt.model_validate(resp["buy"])
 
     async def sell(self, contract_id: int, price: float = 0) -> SellReceipt:
-        """``sell`` — cierra un contrato abierto.
-
-        Args:
-            contract_id: id devuelto por :meth:`buy` / :meth:`get_portfolio`.
-            price: mínimo aceptado, o ``0`` para vender a mercado.
-        """
+        """``sell`` — close an open contract. ``price=0`` sells at market."""
         resp = await self.request({"sell": contract_id, "price": price})
-        return SellReceipt.from_api(resp["sell"])
+        return SellReceipt.model_validate(resp["sell"])
 
     async def trade(
         self,
@@ -428,7 +428,7 @@ class TradingClient:
         basis: str = "stake",
         **extra: Any,
     ) -> BuyReceipt:
-        """Atajo proponer→comprar (el workflow oficial de la doc)."""
+        """Shortcut: propose → buy in one call. Returns the purchase receipt."""
         proposal = await self.propose(
             contract_type=contract_type,
             underlying_symbol=underlying_symbol,
@@ -442,24 +442,27 @@ class TradingClient:
         return await self.buy(proposal.id, proposal.ask_price)
 
     async def get_contract(self, contract_id: int) -> OpenContract:
-        """Estado puntual de un contrato (``proposal_open_contract`` sin subscribir)."""
+        """One-shot contract state (``proposal_open_contract`` without subscribing)."""
         resp = await self.request({"proposal_open_contract": 1, "contract_id": contract_id})
-        return OpenContract.from_api(resp["proposal_open_contract"])
+        return OpenContract.model_validate(resp["proposal_open_contract"])
 
     async def watch_contract(
         self, contract_id: int, stop_when_closed: bool = True
     ) -> AsyncIterator[OpenContract]:
-        """Stream en vivo del estado de un contrato hasta que cierre.
+        """Live stream of a contract's state.
 
-        Ejemplo::
-
-            async for c in api.watch_contract(cid):
-                print(c.status, c.profit)
+        Args:
+            contract_id: contract to monitor.
+            stop_when_closed: stop the stream automatically once the contract
+                is sold, expired or settled.
         """
         queue: asyncio.Queue[OpenContract | None] = asyncio.Queue()
 
         def _on_msg(msg: dict[str, Any]) -> None:
-            oc = OpenContract.from_api(msg["proposal_open_contract"])
+            poc = msg.get("proposal_open_contract")
+            if not poc or int(poc.get("contract_id", 0)) != int(contract_id):
+                return
+            oc = OpenContract.model_validate(poc)
             queue.put_nowait(oc)
             if stop_when_closed and not oc.is_open:
                 queue.put_nowait(None)
@@ -467,7 +470,7 @@ class TradingClient:
         initial = await self.subscribe(
             {"proposal_open_contract": 1, "contract_id": contract_id}, _on_msg
         )
-        first = OpenContract.from_api(initial["proposal_open_contract"])
+        first = OpenContract.model_validate(initial["proposal_open_contract"])
         yield first
         try:
             if stop_when_closed and not first.is_open:
@@ -483,3 +486,10 @@ class TradingClient:
                 with contextlib.suppress(Exception):
                     await self.forget(sub_id)
             self.remove_handler("proposal_open_contract", _on_msg)
+
+    async def reset_demo_balance(self) -> None:
+        """Reset this demo account's balance to the default 10,000 USD.
+
+        Requires the 'trade' scope. The API returns 400 if the account is not demo.
+        """
+        await self._rest.reset_demo_balance(self.account_id)

@@ -1,38 +1,44 @@
-"""``derivpy`` — librería ligera y legible para la API de Deriv (www.deriv.com).
+"""derivpy — a lightweight, readable Python client for the Deriv API (www.deriv.com).
 
-Diseñada para consumo personal (bots), Python >= 3.12, asíncrona (asyncio) y
-con una única dependencia externa: `websockets <https://pypi.org/project/websockets/>`_.
+Designed for personal use (e.g. your own bot). Python >= 3.12, fully asynchronous
+(asyncio), with minimal core dependencies: `websockets <https://pypi.org/project/websockets/>`_
+and `pydantic <https://pypi.org/project/pydantic/>`_.
 
-Tres superficies según la documentación oficial (https://developers.deriv.com/llms.txt):
+Three surfaces, following the official docs (https://developers.deriv.com/llms.txt):
 
-* :class:`~derivpy.market_data.MarketDataClient` — datos de mercado públicos
-  (ticks, velas, símbolos) **sin autenticación**.
-* :class:`~derivpy.trading.TradingClient` — trading autenticado sobre el gateway
-  WebSocket OTP (proponer, comprar, vender, saldo, portafolio…).
-* :class:`~derivpy.rest.RestClient` — REST (listar cuentas, pedir URLs OTP).
+* :class:`~derivpy.market_data.MarketDataClient` — public market data
+  (ticks, candles, symbols), **no authentication**.
+* :class:`~derivpy.trading.TradingClient` — authenticated trading over the OTP
+  WebSocket gateway (propose, buy, sell, balance, portfolio…).
+* :class:`~derivpy.rest.RestClient` — REST (list accounts, request OTP URLs,
+  reset demo balance).
 
-Obtener credenciales
---------------------
-1. Crea una aplicación en https://home.deriv.com/dashboard/profile/api-tokens → obtén un
-   ``App ID`` y un ``Personal Access Token`` con los escopos necesarios
-   (``trade`` para operar). El PAT es la vía más simple para un bot personal.
-2. Alternativa OAuth2 (Authorization Code + PKCE) en :mod:`derivpy.auth`.
+Getting credentials
+-------------------
+1. Create an app at https://home.deriv.com/dashboard/profile/api-tokens → get an
+   ``App ID`` and a ``Personal Access Token`` (PAT) with the scopes you need
+   (``trade`` to trade). A PAT is the simplest path for a personal bot.
+2. OAuth2 alternative (Authorization Code + PKCE) in :mod:`derivpy.auth`.
 
-Uso rápido
-----------
+Quick start
+-----------
 ::
 
-    import asyncio
+    import asyncio, os
     from derivpy import MarketDataClient, TradingClient
 
     async def main() -> None:
-        # Datos públicos, sin token:
+        # Public data, no token:
         async with MarketDataClient() as market:
-            candles = await market.candles("R_100", granularity=60, count=10)
+            candles = await market.get_candles("R_100", granularity=60, count=10)
             print(candles[-1].close)
 
-        # Trading autenticado (PAT + App ID + account_id):
-        async with TradingClient("CRD12345", token="mi-pat", app_id="1000") as api:
+        # Authenticated trading (PAT + App ID + account_id):
+        async with TradingClient(
+            "DOT90004580",
+            token=os.environ["DERIV_TOKEN"],
+            app_id=os.environ["DERIV_APP_ID"],
+        ) as api:
             balance = await api.get_balance()
             receipt = await api.trade(
                 contract_type="CALL", underlying_symbol="R_100",
@@ -61,11 +67,13 @@ from .models import (
     Balance,
     BuyReceipt,
     Candle,
+    Contract,
     OpenContract,
     Proposal,
     SellReceipt,
     Symbol,
     Tick,
+    Transaction,
 )
 from .rest import RestClient
 from .trading import TradingClient
@@ -73,7 +81,7 @@ from .trading import TradingClient
 __version__ = "0.1.0"
 
 __all__ = [
-    # Clientes
+    # Clients
     "MarketDataClient",
     "TradingClient",
     "RestClient",
@@ -81,21 +89,23 @@ __all__ = [
     "build_authorize_url",
     "exchange_code",
     "parse_callback_url",
-    # Excepciones
+    # Exceptions
     "DerivError",
     "DerivAPIError",
     "DerivAuthError",
     "DerivRateLimitError",
     "DerivConnectionError",
     "DerivTimeoutError",
-    # Modelos
+    # Models
     "Account",
     "Balance",
     "BuyReceipt",
     "Candle",
+    "Contract",
     "OpenContract",
     "Proposal",
     "SellReceipt",
     "Symbol",
     "Tick",
+    "Transaction",
 ]
