@@ -1,13 +1,13 @@
-"""Cliente REST de Deriv (``https://api.derivws.com``).
+"""Deriv REST client (``https://api.derivws.com``).
 
-Implementado con :mod:`urllib` de la stdlib y ejecutado en un hilo aparte
-vía :func:`asyncio.to_thread`, de modo que no bloquea el event loop ni añade
-dependencias.
+Implemented with the stdlib :mod:`urllib` and executed in a separate thread
+via :func:`asyncio.to_thread`, so it never blocks the event loop and adds no
+dependencies.
 
-Autenticación (según https://developers.deriv.com/llms/authentication.md):
+Authentication (per https://developers.deriv.com/llms/authentication.md):
 
-* ``Authorization: Bearer <token>`` — token OAuth2 **o** PAT.
-* ``Deriv-App-ID: <app_id>`` — obligatorio cuando se usa un PAT.
+* ``Authorization: Bearer <token>`` — OAuth2 token **or** PAT.
+* ``Deriv-App-ID: <app_id>`` — required when using a PAT.
 """
 
 from __future__ import annotations
@@ -23,12 +23,11 @@ from . import _constants as C
 from .exceptions import DerivAPIError, DerivAuthError, DerivConnectionError, DerivRateLimitError
 from .models import Account
 
-#: Códigos de error de WebSocket/REST que implican problemas de autenticación.
 _AUTH_CODES = {"InvalidToken", "Unauthorized", "AccessDenied", "AuthorizationRequired"}
-
+"""WebSocket/REST error codes that indicate authentication issues."""
 
 def _raise_for_api_error(code: str | None, message: str, status: int | None) -> None:
-    """Traduce un error de la API a la excepción correspondiente."""
+    """Translate an API error into the corresponding derivpy exception."""
     if code in _AUTH_CODES or status in (401, 403):
         raise DerivAuthError(code, message, status)
     if code == "RateLimit" or status == 429:
@@ -37,12 +36,13 @@ def _raise_for_api_error(code: str | None, message: str, status: int | None) -> 
 
 
 class RestClient:
-    """Cliente HTTP síncrono interno. Usa :meth:`request` (thread-safe).
+    """Internal synchronous HTTP client. Use :meth:`request` (thread-safe).
 
     Args:
-        token: access token OAuth2 o Personal Access Token (PAT).
-        app_id: ID de aplicación; requerido si ``token`` es un PAT.
-        base_url: permite apuntar a otro entorno si hiciera falta.
+        token: OAuth2 access token or Personal Access Token (PAT).
+        app_id: application ID; required if ``token`` is a PAT.
+        base_url: allows pointing to a different environment if needed.
+        timeout: per-request timeout in seconds.
     """
 
     def __init__(
@@ -58,7 +58,7 @@ class RestClient:
         self.timeout = timeout
 
     # ------------------------------------------------------------------ #
-    # Núcleo
+    # Core
     # ------------------------------------------------------------------ #
     def request(
         self,
@@ -68,13 +68,22 @@ class RestClient:
         params: dict[str, Any] | None = None,
         body: dict[str, Any] | None = None,
     ) -> Any:
-        """Ejecuta una petición REST y devuelve el JSON decodificado.
+        """Execute a REST request and return the decoded JSON.
+
+        Args:
+            method: HTTP method (GET, POST…).
+            path: endpoint path, e.g. ``/trading/v1/options/accounts``.
+            params: optional query-string parameters.
+            body: optional JSON body (sent as ``application/json``).
+
+        Returns:
+            Decoded JSON (``{}`` for empty bodies, e.g. reset-demo-balance).
 
         Raises:
-            DerivAuthError: token inválido/expirado o sin escopo (401/403).
-            DerivRateLimitError: límite de peticiones superado (429).
-            DerivAPIError: cualquier otro error estructurado de la API.
-            DerivConnectionError: fallo de red.
+            DerivAuthError: invalid/expired token or missing scope (401/403).
+            DerivRateLimitError: rate limit exceeded (429).
+            DerivAPIError: any other structured API error.
+            DerivConnectionError: network failure.
         """
         url = f"{self.base_url}{path}"
         if params:
@@ -114,7 +123,7 @@ class RestClient:
 
     @staticmethod
     def _handle_http_error(exc: urllib.error.HTTPError) -> None:
-        """Convierte un HTTPError en la excepción derivpy adecuada."""
+        """Convert an HTTPError into the appropriate derivpy exception."""
         try:
             payload = json.loads(exc.read().decode() or "{}")
             first = (payload.get("errors") or [{}])[0]
@@ -125,14 +134,14 @@ class RestClient:
             _raise_for_api_error(None, str(exc.reason), exc.code)
 
     # ------------------------------------------------------------------ #
-    # Endpoints concretos
+    # Concrete endpoints
     # ------------------------------------------------------------------ #
     async def arequest(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
-        """Versión async de :meth:`request` (corre en un hilo)."""
+        """Async version of :meth:`request` (runs in a thread)."""
         return await asyncio.to_thread(self.request, method, path, **kwargs)
 
     async def list_accounts(self) -> list[Account]:
-        """``GET /trading/v1/options/accounts`` — cuentas del usuario."""
+        """``GET /trading/v1/options/accounts`` — the token holder's accounts."""
         payload = await self.arequest("GET", "/trading/v1/options/accounts")
         data = payload.get("data", [])
         return [Account.model_validate(d) for d in data]
@@ -140,8 +149,8 @@ class RestClient:
     async def get_otp_ws_url(self, account_id: str) -> str:
         """``POST /trading/v1/options/accounts/{accountId}/otp``.
 
-        Devuelve la URL WebSocket de un solo uso (OTP) para operar sobre esa
-        cuenta (gateway ``ws/demo`` o ``ws/real`` según el tipo de cuenta).
+        Return the one-time-password (OTP) WebSocket URL for trading on that
+        account (``ws/demo`` or ``ws/real`` gateway depending on the account type).
         """
         payload = await self.arequest(
             "POST", f"/trading/v1/options/accounts/{account_id}/otp"
@@ -152,5 +161,15 @@ class RestClient:
         return url
 
     async def health(self) -> dict[str, Any]:
-        """``GET /v1/health`` — comprobación simple de disponibilidad."""
+        """``GET /v1/health`` — simple availability check."""
         return await self.arequest("GET", "/v1/health")
+
+    async def reset_demo_balance(self, account_id: str) -> None:
+        """``POST /trading/v1/options/accounts/{account_id}/reset-demo-balance``.
+
+        Reset a DEMO Options account balance to the default amount (10,000 USD).
+        Requires the ``trade`` scope. 200 with no body; 400 if the account is not demo.
+        """
+        await self.arequest(
+            "POST", f"/trading/v1/options/accounts/{account_id}/reset-demo-balance"
+        )

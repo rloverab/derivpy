@@ -1,11 +1,11 @@
 # trading.py
-"""Cliente de trading autenticado sobre WebSocket (gateway OTP).
+"""Authenticated trading client over WebSocket (OTP gateway).
 
-Flujo:
-1. Con el Bearer token (OAuth2 o PAT) se pide una URL OTP por REST:
+Flow:
+1. With the Bearer token (OAuth2 or PAT), request an OTP URL via REST:
    ``POST /trading/v1/options/accounts/{accountId}/otp``.
-2. Se conecta a esa URL (``wss://.../ws/demo?otp=...`` o ``/ws/real``).
-3. Se envían/reciben mensajes JSON con el protocolo clásico de Deriv
+2. Connect to that URL (``wss://.../ws/demo?otp=...`` or ``/ws/real``).
+3. Send/receive JSON messages using the classic Deriv protocol
    (``proposal``, ``buy``, ``sell``, ``balance``, ``portfolio``…).
 """
 
@@ -31,7 +31,16 @@ StreamHandler = Callable[[dict[str, Any]], Any | Awaitable[Any]]
 
 
 class TradingClient(BaseDerivWSClient):
-    """Cliente autenticado para operar sobre una cuenta de Deriv."""
+    """Authenticated client for trading on a Deriv account.
+
+    Args:
+        account_id: target account (discover it with ``RestClient.list_accounts()``).
+        token: OAuth2 access token or PAT.
+        app_id: application ID; required with a PAT.
+        request_timeout: per-request timeout in seconds.
+        ping_interval: seconds between keep-alive pings.
+        reconnection_config: reconnection strategy configuration.
+    """
 
     def __init__(
         self,
@@ -56,10 +65,10 @@ class TradingClient(BaseDerivWSClient):
         self._busy = False  # True mientras hay una operación de trading en curso
 
     # ------------------------------------------------------------------ #
-    # Ciclo de vida
+    # Life cycle
     # ------------------------------------------------------------------ #
     async def connect(self) -> None:
-        """Pide un OTP por REST y abre la conexión WebSocket."""
+        """Request an OTP via REST and open the WebSocket connection."""
         self._closing = False
         self._connected.clear()
         url = await self._rest.get_otp_ws_url(self.account_id)
@@ -70,21 +79,22 @@ class TradingClient(BaseDerivWSClient):
         logger.info("Conectado a gateway de trading (cuenta %s)", self.account_id)
 
     async def disconnect(self) -> None:
+        """Close the connection and clear the trading-connected flag."""
         self._connected.clear()
         await super().disconnect()
 
     async def _reconnect(self) -> bool:
-        """Reconecta el TradingClient obteniendo un OTP nuevo y restaurando suscripciones."""
+        """Reconnect by obtaining a fresh OTP and restoring subscriptions."""
         try:
             logger.info("[TradingClient] Intentando reconexión (cuenta %s)...", self.account_id)
             self._connected.clear()
             self._connection_event.clear()
             self._fail_pending_requests("Reconectando TradingClient...")
 
-            logger.debug("[TradingClient] Solicitando nuevo OTP...")
+            logger.debug("[TradingClient] Solicitando nuevo OTP para cuenta %s...", self.account_id)
             url = await self._rest.get_otp_ws_url(self.account_id)
             self._url = url
-            logger.debug("[TradingClient] OTP obtenido: %s...", url[:50])
+            logger.debug("[TradingClient] ✅ URL de WebSocket con OTP obtenida exitosamente.")
 
             await self._open_socket()
             await self._resubscribe_all()
@@ -117,16 +127,16 @@ class TradingClient(BaseDerivWSClient):
 
     @property
     def is_connection_stable(self) -> bool:
-        """True si el socket está abierto, el OTP está activo y no hay reconexión en curso."""
+        """True if the socket is open, the OTP session is active and no reconnection is in progress."""
         return super().is_connection_stable and self._connected.is_set()
 
     def _rotation_allowed(self) -> bool:
-        """No rotar si hay un trade en curso; el loop de rotación reintentará en 5 s."""
+        """Do not rotate while a trade is in flight; the rotation loop retries in 5 s."""
         return not self._busy
 
     @contextlib.asynccontextmanager
     async def trading_section(self):
-        """Marca el cliente como ocupado para que la rotación espere a terminar."""
+        """Mark the client as busy so session rotation waits until the block finishes."""
         self._busy = True
         try:
             yield
@@ -134,10 +144,10 @@ class TradingClient(BaseDerivWSClient):
             self._busy = False
 
     # ------------------------------------------------------------------ #
-    # Envío / recepción
+    # Sending / receiving
     # ------------------------------------------------------------------ #
     async def subscribe(self, payload: dict[str, Any], handler: StreamHandler) -> dict[str, Any]:
-        """Envía una petición con ``subscribe: 1`` y registra ``handler``."""
+        """Send a request with ``subscribe: 1`` and register ``handler`` for its stream."""
         msg_type = next(iter(payload))
 
         if msg_type not in self._subscriptions:
@@ -151,7 +161,7 @@ class TradingClient(BaseDerivWSClient):
             raise
 
     def remove_handler(self, msg_type: str, handler: StreamHandler) -> None:
-        """Quita un callback específico para un ``msg_type`` dado."""
+        """Remove a specific callback for a given ``msg_type``."""
         subs = self._subscriptions.get(msg_type, [])
         self._subscriptions[msg_type] = [
             (payload, h) for payload, h in subs if h != handler
@@ -160,18 +170,18 @@ class TradingClient(BaseDerivWSClient):
             self._subscriptions.pop(msg_type, None)
 
     async def forget(self, subscription_id: str) -> dict[str, Any]:
-        """``forget`` — cancela una suscripción concreta por su id."""
+        """``forget`` — cancel a single subscription by its id."""
         return await self.request({"forget": subscription_id})
 
     async def forget_all(self, *msg_types: str) -> dict[str, Any]:
-        """``forget_all`` — cancela todas las suscripciones de esos tipos."""
+        """``forget_all`` — cancel all subscriptions of the given message types."""
         return await self.request({"forget_all": list(msg_types)})
 
     # ------------------------------------------------------------------ #
-    # Sobrescritura del enrutador de mensajes (usa callbacks, no colas)
+    # Message router override (uses callbacks, not queues)
     # ------------------------------------------------------------------ #
     async def _process_stream_message(self, msg: dict[str, Any]) -> None:
-        """Reparte mensajes a los callbacks registrados."""
+        """Dispatch stream messages to the registered callbacks."""
         msg_type = msg.get("msg_type", "")
         subs = self._subscriptions.get(msg_type, [])
         for _, handler in list(subs):
@@ -183,7 +193,7 @@ class TradingClient(BaseDerivWSClient):
                 logger.exception("Error en handler de stream %s", msg_type)
 
     async def _resubscribe_all(self) -> None:
-        """Resuscribe todos los streams activos tras una reconexión."""
+        """Resubscribe all active streams after a reconnection."""
         for msg_type, subs in list(self._subscriptions.items()):
             for payload, _ in list(subs):
                 try:
@@ -198,15 +208,16 @@ class TradingClient(BaseDerivWSClient):
                     )
                     raise
 
-    async def get_balance(self, subscribe: bool = False) -> Balance:
-        """``balance`` — saldo actual (o suscripción a cambios)."""
-        if subscribe:
-            return await self.request({"balance": 1})
+    async def get_balance(self) -> Balance:
+        """``balance`` — take a snapshot of the current account balance.
+
+        Note: for real-time balance updates use ``watch_balance()`` instead.
+        """
         resp = await self.request({"balance": 1})
         return Balance.model_validate(resp["balance"])
 
     async def watch_balance(self) -> AsyncIterator[Balance]:
-        """Stream en vivo del saldo de la cuenta."""
+        """Live stream of the account balance. Yields the initial snapshot first."""
         queue: asyncio.Queue[Balance | None] = asyncio.Queue()
 
         def _on_msg(msg: dict[str, Any]) -> None:
@@ -244,8 +255,20 @@ class TradingClient(BaseDerivWSClient):
         sort: Literal["ASC", "DESC"] | None = None,
         passthrough: dict | None = None,
         req_id: int | None = None,
-    ) -> list[Contract]:
-        """``profit_table`` — Retrieve a summary of account profit/loss."""
+    ) -> list[Transaction]:
+        """``profit_table`` — retrieve a summary of account profit/loss.
+
+        Args:
+            contract_type: filter by contract types (e.g. ["CALL", "PUT"]).
+            date_from: start date (epoch or date string).
+            date_to: end date (epoch or date string).
+            description: 1 to include full contract descriptions, 0 otherwise.
+            limit: maximum records to return.
+            offset: records to skip (pagination).
+            sort: "ASC" or "DESC".
+            passthrough: arbitrary dict echoed back in the response.
+            req_id: custom request id.
+        """
         payload: dict[str, Any] = {"profit_table": 1}
 
         if contract_type is not None:
@@ -273,7 +296,7 @@ class TradingClient(BaseDerivWSClient):
         return [Transaction.model_validate(transaction) for transaction in transactions]
 
     async def get_portfolio(self) -> list[Contract]:
-        """``portfolio`` — contratos abiertos."""
+        """``portfolio`` — currently open contracts."""
         resp = await self.request({"portfolio": 1})
         portfolio = resp.get("portfolio") or {}
         contracts = portfolio.get("contracts") or []
@@ -290,7 +313,18 @@ class TradingClient(BaseDerivWSClient):
         passthrough: dict | None = None,
         req_id: int | None = None,
     ) -> list[Transaction]:
-        """``statement`` — Retrieve account statement."""
+        """``statement`` — retrieve the account statement.
+
+        Args:
+            action_type: filter by action ("buy", "sell", "deposit", "withdrawal").
+            date_from: epoch lower bound.
+            date_to: epoch upper bound.
+            description: 1 to include full descriptions, 0 otherwise.
+            limit: maximum records (capped at 999).
+            offset: records to skip (pagination).
+            passthrough: arbitrary dict echoed back in the response.
+            req_id: custom request id.
+        """
         payload: dict[str, Any] = {"statement": 1}
 
         if action_type is not None:
@@ -316,7 +350,7 @@ class TradingClient(BaseDerivWSClient):
         return [Transaction.model_validate(transaction) for transaction in transactions]
 
     # ------------------------------------------------------------------ #
-    # API de alto nivel: cotizar y operar
+    # High-level API: quote and trade
     # ------------------------------------------------------------------ #
     async def propose(
         self,
@@ -331,7 +365,22 @@ class TradingClient(BaseDerivWSClient):
         date_expiry: int | None = None,
         **extra: Any,
     ) -> Proposal:
-        """``proposal`` — cotiza un contrato."""
+        """``proposal`` — get a price quote for a contract.
+
+        Args:
+            contract_type: e.g. "CALL" / "PUT".
+            underlying_symbol: e.g. "R_100".
+            amount: stake or payout, depending on ``basis``.
+            duration: contract duration (requires ``duration_unit``).
+            duration_unit: "t" (ticks), "s", "m", "h" or "d".
+            currency: contract currency.
+            basis: "stake" or "payout".
+            date_expiry: epoch expiry (alternative to duration).
+            **extra: additional raw API fields merged into the payload.
+
+        Raises:
+            ValueError: if neither ``duration`` nor ``date_expiry`` is provided.
+        """
         payload: dict[str, Any] = {
             "proposal": 1,
             "amount": amount,
@@ -346,19 +395,24 @@ class TradingClient(BaseDerivWSClient):
             payload["duration"] = duration
             payload["duration_unit"] = duration_unit
         else:
-            raise ValueError("propose() requiere 'duration'+'duration_unit' o 'date_expiry'.")
+            raise ValueError("propose() requires 'duration'+'duration_unit' or 'date_expiry'.")
         payload.update(extra)
 
         resp = await self.request(payload)
         return Proposal.model_validate(resp["proposal"])
 
     async def buy(self, proposal_id: str, price: float) -> BuyReceipt:
-        """``buy`` — compra el contrato cotizado."""
+        """``buy`` — purchase a previously quoted contract.
+
+        Args:
+            proposal_id: id from the ``proposal`` response.
+            price: maximum price to pay (usually ``proposal.ask_price``).
+        """
         resp = await self.request({"buy": proposal_id, "price": price})
         return BuyReceipt.model_validate(resp["buy"])
 
     async def sell(self, contract_id: int, price: float = 0) -> SellReceipt:
-        """``sell`` — cierra un contrato abierto."""
+        """``sell`` — close an open contract. ``price=0`` sells at market."""
         resp = await self.request({"sell": contract_id, "price": price})
         return SellReceipt.model_validate(resp["sell"])
 
@@ -374,7 +428,7 @@ class TradingClient(BaseDerivWSClient):
         basis: str = "stake",
         **extra: Any,
     ) -> BuyReceipt:
-        """Atajo proponer→comprar."""
+        """Shortcut: propose → buy in one call. Returns the purchase receipt."""
         proposal = await self.propose(
             contract_type=contract_type,
             underlying_symbol=underlying_symbol,
@@ -388,14 +442,20 @@ class TradingClient(BaseDerivWSClient):
         return await self.buy(proposal.id, proposal.ask_price)
 
     async def get_contract(self, contract_id: int) -> OpenContract:
-        """Estado puntual de un contrato (``proposal_open_contract`` sin subscribir)."""
+        """One-shot contract state (``proposal_open_contract`` without subscribing)."""
         resp = await self.request({"proposal_open_contract": 1, "contract_id": contract_id})
         return OpenContract.model_validate(resp["proposal_open_contract"])
 
     async def watch_contract(
         self, contract_id: int, stop_when_closed: bool = True
     ) -> AsyncIterator[OpenContract]:
-        """Stream en vivo del estado de un contrato hasta que cierre."""
+        """Live stream of a contract's state.
+
+        Args:
+            contract_id: contract to monitor.
+            stop_when_closed: stop the stream automatically once the contract
+                is sold, expired or settled.
+        """
         queue: asyncio.Queue[OpenContract | None] = asyncio.Queue()
 
         def _on_msg(msg: dict[str, Any]) -> None:
@@ -426,3 +486,10 @@ class TradingClient(BaseDerivWSClient):
                 with contextlib.suppress(Exception):
                     await self.forget(sub_id)
             self.remove_handler("proposal_open_contract", _on_msg)
+
+    async def reset_demo_balance(self) -> None:
+        """Reset this demo account's balance to the default 10,000 USD.
+
+        Requires the 'trade' scope. The API returns 400 if the account is not demo.
+        """
+        await self._rest.reset_demo_balance(self.account_id)

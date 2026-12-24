@@ -1,13 +1,13 @@
 """
-Módulo de Reconexión y Resiliencia
-==================================
+Reconnection & Resilience Module
+================================
 
-Este módulo centraliza toda la lógica de manejo de fallos de conexión
-para los clientes WebSocket de Deriv. Proporciona:
+Centralizes all connection-failure handling for the Deriv WebSocket clients.
+Provides:
 
-1. ReconnectionMode: Estrategias de comportamiento ante fallos
-2. ReconnectionEvent: Eventos de ciclo de vida notificados al motor
-3. ReconnectionConfig: Configuración granular del sistema
+1. ReconnectionMode: strategies for fatal-failure behavior
+2. ReconnectionEvent: lifecycle events notified to the engine
+3. ReconnectionConfig: granular configuration of the system
 """
 
 from enum import Enum, auto
@@ -18,62 +18,69 @@ from pydantic import BaseModel, Field
 
 
 class ReconnectionMode(Enum):
-    """Estrategia de comportamiento ante fallos fatales de conexión."""
-    STOP_ON_FATAL = auto()       # Detener motor (comportamiento seguro)
-    INFINITE_RETRY = auto()      # Reintentar indefinidamente (24/7)
-    LIMITED_RETRY = auto()       # N intentos luego parar (híbrido)
+    """Behavior strategy on fatal connection failures."""
+    STOP_ON_FATAL = auto()       
+    """Stop the engine (safe default)."""
+    INFINITE_RETRY = auto()      
+    """Retry forever (24/7)."""
+    LIMITED_RETRY = auto()       
+    """N attempts then stop (hybrid))."""
 
 
 class ReconnectionEvent(Enum):
-    """Eventos de ciclo de vida que el cliente notifica al motor.
-    
-    Contrato de Comunicación
-    ========================
-    
-    El CLIENTE emite eventos. El MOTOR los maneja de forma rápida
-    y no bloqueante (timeout recomendado: 5 segundos).
-    
-    RESPONSABILIDADES:
-    - El cliente NUNCA debe esperar indefinidamente por el callback
-    - El motor NUNCA debe lanzar excepciones hacia el cliente
-    - En caso de timeout, se asume comportamiento por defecto
+    """Lifecycle events the client notifies to the engine.
+
+    Communication contract
+    ======================
+
+    The CLIENT emits events. The ENGINE handles them quickly and without
+    blocking (recommended timeout: 5 seconds).
+
+    RESPONSIBILITIES:
+    - The client must NEVER wait indefinitely for the callback
+    - The engine must NEVER raise exceptions back into the client
+    - On timeout, default behavior is assumed
     """
-    
-    # Eventos de fallo
+
+    # Failure events
     FATAL_FAILURE = "fatal_failure"
-    """Fallo definitivo tras agotar intentos. El motor decide si parar."""
-    
-    # Eventos de recuperación
+    """Definitive failure after exhausting attempts. The engine decides whether to stop."""
+
+    # Recovery events
     REQUIRES_HISTORY_RELOAD = "requires_history_reload"
-    """Reconexión exitosa tras N fallos. Buffer potencialmente inconsistente."""
+    """Successful reconnection after N failures. Local buffer may be inconsistent."""
     
     HEALTH_CHECK_PASSED = "health_check_passed"
-    """Reconexión exitosa simple. Streams restaurados normalmente."""
+    """Simple successful reconnection. Streams restored normally."""
     
     EMERGENCY_CLEANUP = "emergency_cleanup"
-    """El cliente solicita limpieza profunda de estado local."""
+    """The client requests a deep cleanup of local state."""
     
     CONNECTION_DEGRADED = "connection_degraded"
-    """Conexión inestable pero operativa. Monitorear de cerca."""
+    """Connection unstable but operational. Monitor closely."""
     
     RATE_LIMITED = "rate_limited"
-    """El broker está aplicando throttling. Aumentar backoff."""
+    """The broker is throttling. Increase backoff."""
 
 
 class ReconnectionConfig(BaseModel):
-    """Configuración granular para el sistema de reconexión.
-    
+    """Granular configuration for the reconnection system.
+
     Attributes:
-        mode: Estrategia de comportamiento ante fallos
-        max_attempts: Máximo de intentos (solo para LIMITED_RETRY)
-        base_delay: Segundos iniciales entre intentos
-        max_delay: Techo del backoff exponencial
-        backoff_multiplier: Factor de crecimiento exponencial
-        jitter: Añadir aleatoriedad para evitar thundering herd
-        force_history_reload_after: Recargar histórico tras N fallos consecutivos
-        zombie_timeout: Segundos sin ticks = reinicio limpio
-        health_check_interval: Frecuencia del watchdog
-        event_callback_timeout: Segundos máximos para el callback del motor
+        mode: behavior strategy on failures
+        max_attempts: maximum attempts (LIMITED_RETRY only)
+        base_delay: initial seconds between attempts
+        max_delay: cap for the exponential backoff
+        backoff_multiplier: exponential growth factor
+        jitter: add randomness to avoid thundering herd
+        force_history_reload_after: reload history after N consecutive failures
+        zombie_timeout: seconds without traffic before a clean restart
+        health_check_interval: watchdog frequency
+        event_callback_timeout: maximum seconds for the engine callback
+        session_max_age: rotate the connection at this age (s), before the
+            server TTL (~3600 s). 0 disables rotation.
+        rotation_jitter: randomness (+/- s) so MarketData and Trading do not
+            rotate at the same time.
     """
     mode: ReconnectionMode = Field(default=ReconnectionMode.STOP_ON_FATAL, description="Estrategia de comportamiento ante fallos")
     max_attempts: int = Field(default=5, description="Máximo de intentos (solo para LIMITED_RETRY)")
@@ -97,7 +104,7 @@ class ReconnectionConfig(BaseModel):
     )
     
     def calculate_backoff_delay(self, attempt_number: int) -> float:
-        """Calcula el delay para un intento específico con backoff exponencial."""
+        """Compute the delay for a given attempt using exponential backoff (±25% jitter)."""
         delay = min(
             self.base_delay * (self.backoff_multiplier ** (attempt_number - 1)),
             self.max_delay
@@ -108,6 +115,6 @@ class ReconnectionConfig(BaseModel):
         return delay
 
 
-# Type alias para el callback de eventos
+# Type alias for the event callback
 EventCallback = Callable[[str, ReconnectionEvent, int], Awaitable[bool]]
-"""Firma del callback: (client_name, event, failure_count) -> should_continue"""
+"""Callback signature: (client_name, event, failure_count) -> should_continue"""

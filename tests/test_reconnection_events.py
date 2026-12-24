@@ -3,10 +3,10 @@ import pytest
 from derivpy.reconnection import ReconnectionEvent
 
 class TestReconnectionEvents:
-    """Valida que todos los eventos del Enum estén correctamente definidos."""
-    
+    """Validates that every event in the Enum is correctly defined."""
+
     def test_all_events_defined(self):
-        """Verifica que todos los eventos esperados existan."""
+        """All expected events exist."""
         expected_events = {
             'FATAL_FAILURE',
             'REQUIRES_HISTORY_RELOAD',
@@ -15,23 +15,23 @@ class TestReconnectionEvents:
             'CONNECTION_DEGRADED',
             'RATE_LIMITED',
         }
-        
+
         actual_events = {event.name for event in ReconnectionEvent}
         assert actual_events == expected_events
-    
+
     def test_events_have_string_values(self):
-        """Verifica que los valores sean strings para serialización."""
+        """Values are strings, suitable for serialization."""
         for event in ReconnectionEvent:
             assert isinstance(event.value, str)
             assert event.value == event.value.lower().replace('_', '_')
-    
+
     def test_event_exhaustiveness_in_callback(self):
         """
-        Valida que un handler de eventos cubra todos los casos.
-        Esto previene bugs cuando se añaden nuevos eventos al Enum.
+        Validates that an event handler covers every case.
+        This prevents bugs when new events are added to the Enum.
         """
         def event_handler(event: ReconnectionEvent) -> str:
-            """Handler que debe manejar todos los eventos."""
+            """Handler that must cover every event."""
             if event == ReconnectionEvent.FATAL_FAILURE:
                 return "fatal"
             elif event == ReconnectionEvent.REQUIRES_HISTORY_RELOAD:
@@ -45,10 +45,10 @@ class TestReconnectionEvents:
             elif event == ReconnectionEvent.RATE_LIMITED:
                 return "throttled"
             else:
-                # Si llegamos aquí, falta manejar un evento
-                raise AssertionError(f"Evento no manejado: {event}")
-        
-        # Debe poder procesar todos los eventos sin error
+                # If we get here, an event is not being handled
+                raise AssertionError(f"Unhandled event: {event}")
+
+        # Must process every event without errors
         for event in ReconnectionEvent:
             result = event_handler(event)
             assert isinstance(result, str)

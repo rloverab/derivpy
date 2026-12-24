@@ -1,8 +1,8 @@
-"""Modelos de datos (``dataclasses``) para las respuestas más comunes de Deriv.
+"""Pydantic data models for the most common Deriv API responses.
 
-Estos modelos son *opcionales*: todas las llamadas del cliente devuelven también
-el ``dict`` crudo de la API. Los modelos simplemente ofrecen un acceso cómodo y
-tipado a los campos que interesan en un bot.
+These models are *optional*: client calls also expose the raw API ``dict``.
+The models simply provide convenient, typed access to the fields a bot cares
+about, with validation and type coercion (e.g. string → float).
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from pydantic import BaseModel, BeforeValidator, Field, model_validator, ConfigD
 
 
 def _f(value: Any) -> float | None:
-    """Convierte a ``float`` tolerando ``None``/strings vacíos."""
+    """Convert to ``float``, tolerating ``None``/empty strings."""
     if value is None or value == "":
         return None
     return float(value)
@@ -21,22 +21,23 @@ FloatTolerante = Annotated[float | None, BeforeValidator(_f)]
 
 
 class Account(BaseModel):
-    """Cuenta de trading devuelta por ``REST GET /trading/v1/options/accounts``."""
+    """Trading account returned by ``REST GET /trading/v1/options/accounts``."""
 
     account_id: str 
     balance: float = 0.0
     currency: str = ""
     group: str = ""
     status: str = ""
-    account_type: str = "" # "demo" | "real"
+    account_type: str = Field(default="", description="Account type (e.g., 'demo', 'real')")
 
     @property
     def is_demo(self) -> bool:
-        """True si es una cuenta de demostración."""
+        """True if this is a demo account."""
         return self.account_type == "demo"
 
     @classmethod
     def from_api(cls, d: dict[str, Any]) -> Account:
+        """Construct an Account instance from a raw API dictionary."""
         return cls(
             account_id=str(d["account_id"]),
             balance=float(d.get("balance", 0)),
@@ -48,7 +49,7 @@ class Account(BaseModel):
 
 
 class Tick(BaseModel):
-    """Un tick (actualización de precio) del stream ``ticks`` o ``history``."""
+    """A tick (price update) from the ``ticks`` stream or ``history``."""
     model_config = ConfigDict(
         frozen=True
     )
@@ -59,18 +60,18 @@ class Tick(BaseModel):
     bid: FloatTolerante = Field(default=None, exclude=True)
     ask: FloatTolerante = Field(default=None, exclude=True)
     pip_size: int = 2
-    subscription_id: str | None = Field(default=None, exclude=True)  # id para ``forget``
+    subscription_id: str | None = Field(default=None, exclude=True, description="ID for ``forget``")
 
     @property
     def datetime(self):
-        """El ``epoch`` como ``datetime`` local (usa la stdlib)."""
+        """The ``epoch`` as a local ``datetime`` (stdlib only)."""
         from datetime import datetime
 
         return datetime.fromtimestamp(self.epoch)
 
 
 class Candle(BaseModel):
-    """Una vela OHLC de ``ticks_history`` con ``style='candles'``."""
+    """An OHLC candle from ``ticks_history`` with ``style='candles'``."""
 
     id: str = Field(default="", exclude=True)
     epoch: int = Field(description="It is an epoch value")
@@ -80,30 +81,31 @@ class Candle(BaseModel):
     close: float = Field(description="It is the close price value for the given time")
     granularity: int = Field(default=0, exclude=True)
     open_time: int = Field(default=0, exclude=False)
-    pipe_size: int = Field(default=1, exclude=True)
+    pip_size: int = Field(default=1, exclude=True)
     symbol: str = Field(default="", exclude=True)
 
 
 class Proposal(BaseModel):
-    """Respuesta a ``proposal``: cotización para comprar un contrato."""
+    """Response to ``proposal``: a quote for buying a contract."""
 
-    id: str                # se pasa a ``buy``
-    ask_price: float = 0.0 # precio máximo a pagar
-    payout: float = 0.0    # pago potencial
-    spot: float = 0.0      # spot actual del subyacente
+    id: str = Field(description="ID to be passed to ``buy``")
+    ask_price: float = Field(default=0.0, description="Maximum price to pay")
+    payout: float = Field(default=0.0, description="Potential payout")
+    spot: float = Field(default=0.0, description="Current spot of the underlying")
     longcode: str = ""
     raw: dict[str, Any] = Field(default_factory=dict, repr=False, exclude=True)
 
     @model_validator(mode='before')
     @classmethod
     def save_raw_data(cls, data: Any) -> Any:
+        """Capture the original payload before Pydantic validation, for debugging."""
         if isinstance(data, dict):
             data['raw'] = data.copy()
         return data
 
 
 class BuyReceipt(BaseModel):
-    """Recibo de compra (respuesta a ``buy``)."""
+    """Purchase receipt (response to ``buy``)."""
 
     contract_id: int
     transaction_id: int = 0
@@ -116,7 +118,7 @@ class BuyReceipt(BaseModel):
 
 
 class SellReceipt(BaseModel):
-    """Recibo de venta (respuesta a ``sell``)."""
+    """Sale receipt (response to ``sell``)."""
 
     contract_id: int = 0
     sold_for: float = 0.0
@@ -125,7 +127,7 @@ class SellReceipt(BaseModel):
 
 
 class OpenContract(BaseModel):
-    """Estado vivo de un contrato (respuesta a ``proposal_open_contract``)."""
+    """Live contract state (response to ``proposal_open_contract``)."""
 
     contract_id: int = 0
     status: str = ""                # e.g. "open", "settled", "sold", "expired"
@@ -146,22 +148,23 @@ class OpenContract(BaseModel):
 
     @property
     def is_open(self) -> bool:
-        """True mientras el contrato siga abierto (vendible/expirable)."""
+        """True while the contract is still open (sellable / not yet expired)."""
         return not (self.is_sold or self.is_expired or self.is_settled)
 
     @model_validator(mode='before')
     @classmethod
     def save_raw_data(cls, data: Any) -> Any:
+        """Capture the original payload before Pydantic validation, for debugging."""
         if isinstance(data, dict):
             data['raw'] = data.copy()
         return data
 
 
 class Balance(BaseModel):
-    """Saldo reportado por el stream ``balance``.
+    """Balance reported by the ``balance`` stream.
 
-    La API puede devolver un saldo único (campos en la raíz) o una lista
-    ``accounts`` cuando el token cubre varias cuentas.
+    The API may return a single balance (fields at the root) or an ``accounts``
+    list when the token covers multiple accounts.
     """
 
     balance: float = 0.0
@@ -171,6 +174,7 @@ class Balance(BaseModel):
 
     @classmethod
     def from_api(cls, d: dict[str, Any]) -> Balance:
+        """Construct a Balance from a raw API dictionary, handling the multi-account form."""
         accounts = d.get("accounts") or []
         first = accounts[0] if accounts else d
         return cls(
@@ -182,7 +186,7 @@ class Balance(BaseModel):
 
 
 class Symbol(BaseModel):
-    """Instrumento devuelto por ``active_symbols``."""
+    """Instrument returned by ``active_symbols``."""
 
     exchange_is_open: Literal[0, 1] = Field(description="1 if market is currently open, 0 if closed.")
     is_trading_suspended: Literal[0, 1] = Field(description="1 indicates that trading is currently suspended, 0 if not.")
@@ -197,7 +201,7 @@ class Symbol(BaseModel):
 
 
 class Contract(BaseModel):
-    """Instrumento devuelto por ``portfolio``."""
+    """Open contract returned by ``portfolio``."""
 
     auto_run_id: str = Field(default="", description="Identifier of the automated run that purchased this contract", exclude=True)
     buy_price: float = Field(default=0.0, description="Buy price")
@@ -215,9 +219,9 @@ class Contract(BaseModel):
 
 
 class Transaction(BaseModel):
-    """Instrumento devuelto por ``statement``."""
+    """Transaction entry returned by ``statement`` / ``profit_table``."""
 
-    action_type: Literal["buy", "sell", "deposit", "withdrawal", "adjustment"] = Field(description="It is the type of action.")
+    action_type: Literal["buy", "sell", "deposit", "withdrawal", "adjustment", "transfer", "hold"] = Field(description="It is the type of action.")
     amount: float = Field(default=0.0, description="It is the amount of transaction.")
     app_id: str | None = Field(default=None, description="ID of the application where this contract was purchased.")
     balance_after: float = Field(default=0.0, description="It is the remaining balance.")
