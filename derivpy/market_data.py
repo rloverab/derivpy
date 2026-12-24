@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import logging
 from typing import AsyncIterator, Literal
-from typing_extensions import deprecated
 
 from derivpy.models import Candle, Symbol, Tick
 from derivpy.reconnection import ReconnectionConfig
@@ -154,60 +153,7 @@ class MarketDataClient(BaseDerivWSClient):
             for t, p in zip(times, prices)
         ]
         return ticks, pip_size
-
-    @deprecated("Use 'get_ticks()' instead. Will be removed in v1.0.")
-    async def ticks_history(
-        self,
-        symbol: str,
-        *,
-        adjust_start_time: Literal[1] | None = None,
-        count: int | None = None,
-        end: str | int = "latest",
-        start: int | None = None,
-        passthrough: dict | None = None,
-        req_id: int | None = None
-    ) -> tuple[list[Tick], int]:
-        """``ticks_history`` (style=ticks) — price ticks.
-        
-        .. deprecated:: Use ``get_ticks()`` instead. Will be removed in v1.0.
-
-        Args:
-            granularity: candle size in seconds (see ``CANDLE_GRANULARITIES``).
-        """
-        payload = {
-            "ticks_history": symbol,
-            "style": "ticks"
-        }
-
-        if adjust_start_time is not None:
-            payload["adjust_start_time"] = adjust_start_time
-
-        if count is not None:
-            payload["count"] = min(max(1, count), 1000)
-
-        if end is not None:
-            payload["end"] = end
-
-        if start is not None:
-            payload["start"] = min(max(0, start), 9999999999)
-
-        if passthrough is not None:
-            payload["passthrough"] = passthrough
-
-        if req_id is not None:
-            payload["req_id"] = req_id
-
-        resp = await self.request(payload)
-        history = resp.get("history") or {}
-        prices = history.get("prices") or []
-        times = history.get("times") or []
-        pip_size = int(resp.get("pip_size", 2))
-        ticks = [
-            Tick(symbol=symbol, epoch=int(t), quote=float(p), pip_size=pip_size)
-            for t, p in zip(times, prices)
-        ]
-        return ticks, pip_size
-
+    
     async def get_candles(
         self,
         symbol: str,
@@ -244,63 +190,7 @@ class MarketDataClient(BaseDerivWSClient):
         )
         
         return [Candle.model_validate(c) for c in resp.get("candles", [])]
-
-    @deprecated("Use 'get_candles()' instead. Will be removed in v1.0.")
-    async def candles(
-        self,
-        symbol: str,
-        *,
-        adjust_start_time: Literal[1] | None = None,
-        count: int | None = None,
-        end: str | int = "latest",
-        granularity: Literal[60, 120, 180, 300, 600, 900, 1800, 3600, 7200, 14400, 28800, 86400] = 60,
-        start: int | None = None,
-        passthrough: dict | None = None,
-        req_id: int | None = None
-    ) -> list[Candle]:
-        """``ticks_history`` (style=candles) — OHLC candles.
-
-        .. deprecated:: Use ``get_candles()`` instead. Will be removed in v1.0.
-
-        Args:
-            granularity: candle size in seconds (see ``CANDLE_GRANULARITIES``).
-        """
-        if granularity not in C.CANDLE_GRANULARITIES:
-            raise ValueError(
-                f"granularity={granularity} no válido; usa uno de {C.CANDLE_GRANULARITIES}"
-            )
-        payload = {
-            "ticks_history": symbol,
-            "style": "candles"
-        }
-        
-        if adjust_start_time is not None:
-            payload["adjust_start_time"] = adjust_start_time
-        
-        if count is not None:
-            payload["count"] = min(max(1, count), 1000)
-        
-        if end is not None:
-            payload["end"] = end
-
-        if granularity is not None:
-            payload["granularity"] = granularity
-        
-        if start is not None:
-            payload["start"] = min(max(0, start), 9999999999)
-        
-        if passthrough is not None:
-            payload["passthrough"] = passthrough
-        
-        if req_id is not None:
-            payload["req_id"] = req_id
-
-        resp = await self.request(payload)
-        return [
-            Candle.model_validate(c)
-            for c in resp.get("candles", [])
-        ]
-
+    
     async def stream_ticks(self, symbol: str) -> AsyncIterator[Tick]:
         """Live tick stream for a symbol (``ticks`` + ``subscribe``)."""
         async for msg in self._stream({"ticks": symbol}):
