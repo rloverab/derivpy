@@ -94,6 +94,11 @@ class BaseDerivWSClient(ABC):
             self._reconnect_task is not None and not self._reconnect_task.done()
         )
 
+    @property
+    def reconnection_config(self) -> ReconnectionConfig:
+        """Configuración de reconexión efectiva (solo lectura). API pública."""
+        return self._reconnection_config
+    
     def set_event_callback(
         self,
         callback: EventCallback,
